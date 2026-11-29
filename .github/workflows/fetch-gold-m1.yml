@@ -5,46 +5,60 @@ on:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        sym: [XAGUSD, EURUSD]
     steps:
       - uses: actions/checkout@v4
-      - name: Probe
-        run: curl -sS -o /dev/null -w "%{http_code} %{time_total}s\n" -A "Mozilla/5.0" --max-time 20 https://datafeed.dukascopy.com/datafeed/XAUUSD/2026/08/02/BID_candles_min_1.bi5 || true
-      - name: Download XAUUSD + XAGUSD M1 (Dukascopy, bid, GMT)
+      - name: Download ${{ matrix.sym }} M1 (Dukascopy, bid, GMT)
         shell: python
+        env:
+          SYM: ${{ matrix.sym }}
         run: |
-          import urllib.request, lzma, struct, datetime as dt, csv, time, sys
+          import urllib.request, lzma, struct, datetime as dt, csv, time, sys, os
           from concurrent.futures import ThreadPoolExecutor
+          sym = os.environ["SYM"]
           start, end = dt.date(2026, 1, 1), dt.date.today()
+          # Saturdays have no trading
           days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
-          def get(d, sym):
+          days = [d for d in days if d.weekday() != 5]
+          def get(d):
               url = f"https://datafeed.dukascopy.com/datafeed/{sym}/{d.year}/{d.month-1:02d}/{d.day:02d}/BID_candles_min_1.bi5"
-              for a in range(8):
+              err = None
+              for a in range(6):
                   try:
-                      raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=40).read()
+                      raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=25).read()
                       out = []
                       if raw:
                           data = lzma.decompress(raw); base = dt.datetime(d.year, d.month, d.day)
+                          div = 1000 if sym != "EURUSD" else 100000
                           for i in range(0, len(data), 24):
                               t, o, c, lo, hi, v = struct.unpack(">5if", data[i:i+24])
-                              if v > 0: out.append([(base + dt.timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M"), o/1000, hi/1000, lo/1000, c/1000, round(v, 4)])
+                              if v > 0: out.append([(base + dt.timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M"), o/div, hi/div, lo/div, c/div, round(v, 4)])
                       return d, out, None
                   except Exception as e:
-                      err = e; time.sleep(3 * (a + 1))
+                      err = e; time.sleep(2 * (a + 1))
               return d, [], str(err)
-          for sym in ("XAUUSD", "XAGUSD"):
-              rows, fails = [], []
-              with ThreadPoolExecutor(4) as ex:
-                  for d, out, err in ex.map(lambda d: get(d, sym), days):
-                      rows += out
-                      if err and d.weekday() < 5: fails.append((str(d), err))
-              print(sym, "fails", len(fails), fails[:5]); print("rows", len(rows), rows[0] if rows else None, rows[-1] if rows else None); sys.stdout.flush()
-              with open(sym.lower() + "_m1_gmt.csv", "w", newline="") as f:
-                  w = csv.writer(f); w.writerow(["time_gmt", "open", "high", "low", "close", "volume"]); w.writerows(rows)
+          rows, fails = [], []
+          t0 = time.time()
+          with ThreadPoolExecutor(10) as ex:
+              for n, (d, out, err) in enumerate(ex.map(get, days)):
+                  rows += out
+                  if err and d.weekday() < 5: fails.append((str(d), err))
+                  if n % 25 == 0: print(n, d, len(rows), round(time.time() - t0), "s"); sys.stdout.flush()
+          print(sym, "fails", len(fails), fails[:5]); print("rows", len(rows), rows[0] if rows else None, rows[-1] if rows else None)
+          with open(sym.lower() + "_m1_gmt.csv", "w", newline="") as f:
+              w = csv.writer(f); w.writerow(["time_gmt", "open", "high", "low", "close", "volume"]); w.writerows(rows)
       - name: Commit data to this branch
+        env:
+          SYM: ${{ matrix.sym }}
         run: |
-          mkdir -p data && gzip -c xauusd_m1_gmt.csv > data/xauusd_m1_gmt.csv.gz && gzip -c xagusd_m1_gmt.csv > data/xagusd_m1_gmt.csv.gz
+          f=$(echo "$SYM" | tr 'A-Z' 'a-z')_m1_gmt.csv
+          mkdir -p data && gzip -c "$f" > "data/$f.gz"
           git config user.name "data-bot" && git config user.email "data-bot@users.noreply.github.com"
-          git add data/xauusd_m1_gmt.csv.gz data/xagusd_m1_gmt.csv.gz && git commit -m "XAUUSD + XAGUSD M1 data [skip ci]" && git push
+          git add "data/$f.gz" && git commit -m "$SYM M1 data [skip ci]"
+          for i in 1 2 3 4 5; do git pull --rebase -q && git push && break; sleep 5; done
