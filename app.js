@@ -305,7 +305,9 @@
   function pickOne(v, list){ return list.indexOf(v) === -1 ? "" : v; }
   function normalizeSB(x){
     x = x || {};
-    var bias = {}; SB_TFS.forEach(function(t){ var v = x.bias && x.bias[t]; bias[t] = SB_BIAS_STATES.indexOf(v) !== -1 ? v : ""; });
+    var cleanBias = function(src){ var o = {}; SB_TFS.forEach(function(t){ var v = src && src[t]; o[t] = SB_BIAS_STATES.indexOf(v) !== -1 ? v : ""; }); return o; };
+    var bias = cleanBias(x.bias);
+    var biasUpdates = (Array.isArray(x.biasUpdates) ? x.biasUpdates : []).slice(0, 20).map(function(u){ return { time: str(u && u.time).slice(0, 10), bias: cleanBias(u && u.bias) }; });
     var pools = {}; Object.keys(x.pools || {}).forEach(function(k){ var p = sbPoolName(k), v = x.pools[k]; if(SB_POOLS.indexOf(p) !== -1 && (v === "above" || v === "below")) pools[p] = v; });
     var dir = x.direction === "Buy" || x.direction === "Sell" ? x.direction : "";
     return {
@@ -313,7 +315,9 @@
       date: /^\d{4}-\d{2}-\d{2}$/.test(str(x.date)) ? str(x.date) : todayStr(),
       session: pickOne(x.session, SESSIONS) || "Asia",
       taken: pickOne(x.taken, SB_TAKEN) || "Backtest",
-      bias: bias, pools: pools,                         // old style (before 1st/2nd slots), kept for old logs
+      bias: bias, pools: pools,
+      biasTime: str(x.biasTime).slice(0, 10),            // when the first (pre-session) read was made
+      biasUpdates: biasUpdates,                         // later reads in the session: [{time, bias}]                         // old style (before 1st/2nd slots), kept for old logs
       liq: normalizeLiq(x.liq),
       poolsNote: str(x.poolsNote).slice(0, 500),
       story: str(x.story).slice(0, 20000),
@@ -354,6 +358,17 @@
     return { call: "", mixed: false };
   }
   function sbBiasCall(b){ return sbBias(b).call; }
+  // All bias reads of a session in order: the pre-session one, then the updates.
+  function sbBiasRows(x){ return [{ time: x.biasTime || "", bias: x.bias }].concat(x.biasUpdates || []); }
+  // The read that applied when the trade was taken: the last one at or before
+  // the entry time (no entry time = the latest read).
+  function sbBiasAt(x){
+    var rows = sbBiasRows(x), t = (x.time || "").replace(".", ":").trim();
+    if(!t) return rows[rows.length - 1].bias;
+    var pick = rows[0].bias;
+    rows.forEach(function(r){ var rt = (r.time || "").replace(".", ":").trim(); if(!rt || rt <= t) pick = r.bias; });
+    return pick;
+  }
   // What's still missing on a logged trade, so it can be finished later.
   function sbTodo(x){
     if(!x.direction) return [];
@@ -373,7 +388,7 @@
     var slP = (x.entry !== null && x.sl !== null) ? (x.entry - x.sl) * sgn / pip : null;
     var tpP = (x.entry !== null && x.tp !== null) ? (x.tp - x.entry) * sgn / pip : null;
     var rr = (slP > 0 && tpP > 0) ? tpP / slP : null;
-    var call = sbBiasCall(x.bias);
+    var call = sbBiasCall(sbBiasAt(x));
     var trend = !x.direction ? "No trade" : !call ? "No bias" : ((call === "Buys") === (x.direction === "Buy") ? "With trend" : "Counter trend");
     // R: TP = planned R:R, SL = -1, BE = 0; manual closes and open trades aren't counted.
     var r = x.outcome === "TP hit" ? rr : x.outcome === "SL hit" ? -1 : x.outcome === "BE" ? 0 : null;
@@ -2087,7 +2102,7 @@
     function blank(keep){
       var k = keep || {};
       return normalizeSB({ date: k.date || todayStr(), session: k.session || "Asia", taken: k.taken || "Backtest",
-        bias: k.bias, liq: k.liq, poolsNote: k.poolsNote, story: k.story });
+        bias: k.bias, biasTime: k.biasTime, biasUpdates: k.biasUpdates, liq: k.liq, poolsNote: k.poolsNote, story: k.story });
     }
     function list(){ return settings.btSessions || (settings.btSessions = []); }
     function chips(name, items, sel, opt){
@@ -2108,14 +2123,18 @@
       var c = sbCalc(st);
       $("sb-session").innerHTML = chips("session", SESSIONS, st.session);
       $("sb-taken").innerHTML = chips("taken", SB_TAKEN, st.taken);
-      var bz = sbBias(st.bias);
-      $("sb-bias").innerHTML = SB_TFS.map(function(t){
-        var v = st.bias[t];
-        var cls = v === "Bull" ? "bull" : v === "Bear" ? "bear" : v === "Weak bull" ? "bull weak" : v === "Weak bear" ? "bear weak" : "";
-        return '<button type="button" class="sb-tf ' + cls + '" data-g="tf" data-v="' + t + '">' + t + "<b>" + (v || "—") + "</b>" +
-          (v === "Weak bull" ? "<i>counts bearish</i>" : v === "Weak bear" ? "<i>counts bullish</i>" : "") + "</button>";
-      }).join("") + '<span class="sb-call">' + (bz.call ? "Bias: <strong>" + bz.call + "</strong>" + (bz.mixed ? ' <span class="sb-mixed">mixed: ' + bz.by + " decides, extra caution</span>" : "") :
-        "Tap each timeframe: Bull → Weak bull → Bear → Weak bear → —") + "</span>";
+      $("sb-bias").innerHTML = sbBiasRows(st).map(function(row, r){
+        var bz = sbBias(row.bias);
+        return '<div class="sb-bias-row"><div class="sb-bias-time"><input type="text" inputmode="numeric" placeholder="' + (r ? "09:30" : "08:40") + '" value="' + escapeHtml(row.time) +
+          '" data-btime="' + r + '" aria-label="Time of this read">' + (r ? '<button type="button" class="ghost small" data-g="biasDel" data-v="' + r + '" aria-label="Remove this update">✕</button>' : '<span class="hint">first read</span>') + "</div>" +
+          SB_TFS.map(function(t){
+            var v = row.bias[t];
+            var cls = v === "Bull" ? "bull" : v === "Bear" ? "bear" : v === "Weak bull" ? "bull weak" : v === "Weak bear" ? "bear weak" : "";
+            return '<button type="button" class="sb-tf ' + cls + '" data-g="tf" data-r="' + r + '" data-v="' + t + '">' + t + "<b>" + (v || "—") + "</b>" +
+              (v === "Weak bull" ? "<i>counts bearish</i>" : v === "Weak bear" ? "<i>counts bullish</i>" : "") + "</button>";
+          }).join("") + '<span class="sb-call">' + (bz.call ? "Bias: <strong>" + bz.call + "</strong>" + (bz.mixed ? ' <span class="sb-mixed">mixed: ' + bz.by + " decides, extra caution</span>" : "") :
+            (r ? "" : "Tap each timeframe: Bull → Weak bull → Bear → Weak bear → —")) + "</span></div>";
+      }).join("") + '<button type="button" class="ghost small sb-bias-add" data-g="biasAdd" data-v="1">+ Bias changed — add a new read</button>';
       SB_SLOTS.forEach(function(sl){
         var k = sl[0], slot = st.liq[k];
         $("sb-liq-" + k).innerHTML = chips("liq-" + k, k.charAt(0) === "a" ? SB_HIGHS : SB_LOWS, slot.pools);
@@ -2155,6 +2174,7 @@
     }
     function readInputs(){
       st.date = $("sb-date").value; st.story = $("sb-story").value; st.poolsNote = $("sb-pools-note").value;
+      Array.prototype.forEach.call(form.querySelectorAll("input[data-btime]"), function(inp){ var r = +inp.dataset.btime; if(r) { if(st.biasUpdates[r - 1]) st.biasUpdates[r - 1].time = inp.value.trim(); } else st.biasTime = inp.value.trim(); });
       SB_SLOT_KEYS.forEach(function(k){ st.liq[k].price = num($("sb-liq-" + k + "-price").value); st.liq[k].formed = $("sb-liq-" + k + "-formed").value; });
       ["entry", "sl", "tp", "mfe", "mae", "beAt", "beClose"].forEach(function(k){ st[k] = num($("sb-" + k).value); });
       st.time = $("sb-time").value.trim(); st.exitTime = $("sb-exit-time").value.trim();
@@ -2173,7 +2193,10 @@
       var b = ev.target.closest("button[data-g]"); if(!b) return;
       readInputs();
       var g = b.dataset.g, v = b.dataset.v;
-      if(g === "tf"){ var cyc = [""].concat(SB_BIAS_STATES); st.bias[v] = cyc[(cyc.indexOf(st.bias[v]) + 1) % cyc.length]; }
+      if(g === "tf"){ var cyc = [""].concat(SB_BIAS_STATES), r = +b.dataset.r || 0, tb = r ? st.biasUpdates[r - 1].bias : st.bias;
+        tb[v] = cyc[(cyc.indexOf(tb[v]) + 1) % cyc.length]; }
+      else if(g === "biasAdd"){ var rowsNow = sbBiasRows(st); st.biasUpdates.push({ time: "", bias: JSON.parse(JSON.stringify(rowsNow[rowsNow.length - 1].bias)) }); }
+      else if(g === "biasDel"){ st.biasUpdates.splice(+v - 1, 1); }
       else if(g.indexOf("liq-") === 0){ var lk = g.slice(4), lp = st.liq[lk].pools, li = lp.indexOf(v); if(li === -1) lp.push(v); else lp.splice(li, 1);
         var ord = lk.charAt(0) === "a" ? SB_HIGHS : SB_LOWS; lp.sort(function(a, b){ return ord.indexOf(a) - ord.indexOf(b); }); }
       else if(g === "dir") st.direction = v === "No trade" ? "" : v;
@@ -2201,7 +2224,8 @@
     // Prefill from the latest log of the same date: bias, pools and story carry on.
     function contextFor(date){
       var same = list().filter(function(x){ return x.date === date; }).sort(function(a, b){ return b.createdAt - a.createdAt; })[0];
-      return same ? { date: date, session: same.session, taken: same.taken, bias: same.bias, liq: same.liq, poolsNote: same.poolsNote } : { date: date };
+      // a new session starts from the latest read of the last one
+      return same ? { date: date, session: same.session, taken: same.taken, bias: sbBiasRows(same).slice(-1)[0].bias, liq: same.liq, poolsNote: same.poolsNote } : { date: date };
     }
     $("sb-date").addEventListener("change", function(){ if(editing) return; readInputs(); var keepStory = st.story; st = blank(contextFor(st.date)); st.story = keepStory; writeInputs(); render(); });
     function err(t){ var e = $("sb-error"); e.textContent = t || ""; e.hidden = !t; }
@@ -2235,11 +2259,11 @@
       afterSave(rec);
     });
     function syncSession(x, rec){
-      return normalizeSB(Object.assign({}, x, { taken: rec.taken, bias: rec.bias, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story, updatedAt: Date.now() }));
+      return normalizeSB(Object.assign({}, x, { taken: rec.taken, bias: rec.bias, biasTime: rec.biasTime, biasUpdates: rec.biasUpdates, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story, updatedAt: Date.now() }));
     }
     // keep the session context for the next entry
     function afterSave(rec){
-      st = blank({ date: rec.date, session: rec.session, taken: rec.taken, bias: rec.bias, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story });
+      st = blank({ date: rec.date, session: rec.session, taken: rec.taken, bias: rec.bias, biasTime: rec.biasTime, biasUpdates: rec.biasUpdates, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story });
       writeInputs(); render(); renderLog();
       $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true;
       $("sb-saved").hidden = false; setTimeout(function(){ $("sb-saved").hidden = true; }, 1800);
@@ -2269,7 +2293,7 @@
     });
     $("sb-next").addEventListener("click", function(){
       readInputs(); var i = SESSIONS.indexOf(st.session);
-      var next = blank({ date: st.date, session: SESSIONS[Math.min(i + 1, SESSIONS.length - 1)], taken: st.taken, bias: st.bias, liq: st.liq, poolsNote: st.poolsNote });
+      var next = blank({ date: st.date, session: SESSIONS[Math.min(i + 1, SESSIONS.length - 1)], taken: st.taken, bias: sbBiasRows(st).slice(-1)[0].bias, liq: st.liq, poolsNote: st.poolsNote });
       editing = null; st = next; writeInputs(); render(); err("");
       $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true;
     });
@@ -2358,7 +2382,7 @@
         (s.wr === null ? "—" : Math.round(s.wr) + "%") + "</strong></span><span>Total R <strong>" + (s.nR ? (s.R > 0 ? "+" : "") + s.R.toFixed(1) : "—") + "</strong></span>" + runTxt + "</div>" +
         '<details class="sb-more sb-bd"' + (bdOpen ? " open" : "") + '><summary>Breakdown tables</summary><div class="sb-tbls">' +
         table("With or counter trend", rows, function(x){ return sbCalc(x).trend; }, ["With trend", "Counter trend", "No bias"]) +
-        table("Bias", rows, function(x){ var b = sbBias(x.bias); return !b.call ? "No bias" : b.mixed ? "Mixed (tie, HTF decided)" : "Clear"; }, ["Clear", "Mixed (tie, HTF decided)", "No bias"]) +
+        table("Bias", rows, function(x){ var b = sbBias(sbBiasAt(x)); return !b.call ? "No bias" : b.mixed ? "Mixed (tie, HTF decided)" : "Clear"; }, ["Clear", "Mixed (tie, HTF decided)", "No bias"]) +
         table("Session", rows, function(x){ return x.session; }, SESSIONS) +
         table("Liquidity swept", rows, function(x){ return x.sweepSlot ? sbSlotName(x.sweepSlot) : "Not marked"; }, ["1st above", "2nd above", "1st below", "2nd below", "Not marked"]) +
         table("TP target", rows, function(x){ return x.tpSlot ? sbSlotName(x.tpSlot) : "Not marked"; }, ["1st above", "2nd above", "1st below", "2nd below", "Other", "Not marked"]) +
@@ -2374,7 +2398,9 @@
       $("sb-log").innerHTML = groups.map(function(g){
         g.sort(function(a, b){ return (a.time || "") < (b.time || "") ? -1 : (a.time || "") > (b.time || "") ? 1 : a.createdAt - b.createdAt; });
         var x0 = g[0], c0 = sbCalc(x0), trades = g.filter(function(x){ return x.direction; });
-        var biasTxt = SB_TFS.map(function(t){ return t + " " + (x0.bias[t] || "—"); }).join(" · ");
+        var biasTxt = sbBiasRows(x0).map(function(row, r){
+          return (row.time ? row.time + " " : (r ? "update " : "")) + SB_TFS.map(function(t){ return t + " " + (row.bias[t] || "—"); }).join(" · ") +
+            (sbBiasCall(row.bias) ? " → " + sbBiasCall(row.bias) : ""); }).join("\n");
         var poolTxt = SB_SLOTS.map(function(sl){ var v = x0.liq[sl[0]]; if(!v.pools.length && v.price === null) return "";
             return sl[1] + ": " + (sbSlotText(v) || "—") + (v.price !== null ? " @ " + v.price : "") + (v.formed ? " (" + v.formed.slice(5) + ")" : ""); }).filter(Boolean).join(" · ") ||
           Object.keys(x0.pools).map(function(p){ return (x0.pools[p] === "above" ? "↑" : "↓") + p; }).join(" ");
@@ -2397,11 +2423,12 @@
         }).join("");
         var sR = rowStats(g);
         return '<article class="bts-item"><div class="bts-meta"><strong>' + escapeHtml(x0.date) + "</strong>" +
-          '<span class="bts-pill">' + escapeHtml(x0.session) + "</span>" + (c0.call ? '<span class="bts-pill">Bias ' + c0.call + (sbBias(x0.bias).mixed ? " (mixed)" : "") + "</span>" : "") +
+          '<span class="bts-pill">' + escapeHtml(x0.session) + "</span>" + (sbBiasCall(x0.bias) ? '<span class="bts-pill">Bias ' + sbBiasCall(x0.bias) + (sbBias(x0.bias).mixed ? " (mixed)" : "") +
+            (x0.biasUpdates.length && sbBiasCall(sbBiasRows(x0).slice(-1)[0].bias) !== sbBiasCall(x0.bias) ? " → " + (sbBiasCall(sbBiasRows(x0).slice(-1)[0].bias) || "none") : "") + "</span>" : "") +
           (x0.taken !== "Backtest" ? '<span class="bts-pill">' + escapeHtml(x0.taken) + "</span>" : "") +
           (trades.length > 1 ? '<span class="bts-pill">' + trades.length + " entries" + (sR.nR ? " · " + (sR.R > 0 ? "+" : "") + sR.R.toFixed(1) + "R" : "") + "</span>" : "") + "</div>" +
           entries +
-          '<details class="sb-more"><summary>Story, bias and pools</summary><div class="sb-small">' + escapeHtml(biasTxt) + (poolTxt ? "<br>Pools: " + escapeHtml(poolTxt) : "") +
+          '<details class="sb-more"><summary>Story, bias and pools</summary><div class="sb-small sb-pre">' + escapeHtml(biasTxt) + (poolTxt ? "<br>Pools: " + escapeHtml(poolTxt) : "") +
           (x0.poolsNote ? "<br>" + escapeHtml(x0.poolsNote) : "") + "</div>" +
           (x0.story ? '<div class="bts-text">' + escapeHtml(x0.story) + "</div>" : "") + "</details></article>";
       }).join("");

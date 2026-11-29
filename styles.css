@@ -1161,3 +1161,10 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sb-chip.o-be.on{ background: rgba(255,176,32,0.2); border-color: #ffb020; color: #ffb020; }
 .sb-chip.o-sl.on{ background: rgba(255,92,108,0.2); border-color: var(--red); color: var(--red); }
 .sb-chip.o-man.on{ background: rgba(90,169,255,0.2); border-color: #5aa9ff; color: #5aa9ff; }
+.sb-bias{ display: block; }
+.sb-bias-row{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px dashed var(--border); }
+.sb-bias-time{ display: flex; flex-direction: column; gap: 4px; width: 76px; }
+.sb-bias-time input{ width: 76px; min-height: 40px; font-size: 16px; text-align: center; }
+.sb-bias-time .hint{ font-size: 11px; text-align: center; }
+.sb-bias-add{ margin-top: 10px; }
+.sb-pre{ white-space: pre-line; }
