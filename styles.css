@@ -1168,3 +1168,21 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sb-bias-time .hint{ font-size: 11px; text-align: center; }
 .sb-bias-add{ margin-top: 10px; }
 .sb-pre{ white-space: pre-line; }
+/* Pre-session checklist */
+.pc > summary{ cursor: pointer; list-style: none; font-weight: 800; font-size: 16px; display: flex; gap: 10px; align-items: center; }
+.pc > summary::-webkit-details-marker{ display: none; }
+.pc > summary::after{ content: "–"; margin-left: auto; color: var(--text-faint); }
+.pc:not([open]) > summary::after{ content: "+"; }
+.pc-progress{ font-size: 12px; font-weight: 700; color: #ffb020; }
+.pc-progress.all{ color: var(--green); }
+.pc-intro{ margin: 10px 0 4px; font-size: 14px; color: var(--text-dim); line-height: 1.5; }
+.pc-list{ margin: 8px 0 0; padding: 0; list-style: none; counter-reset: pc; }
+.pc-list li{ counter-increment: pc; border-top: 1px solid var(--border); }
+.pc-list label{ display: flex; gap: 12px; align-items: flex-start; padding: 10px 2px; cursor: pointer; }
+.pc-list input{ width: 22px; height: 22px; margin-top: 2px; flex: none; accent-color: var(--green); }
+.pc-list strong::before{ content: counter(pc) ". "; color: var(--text-faint); }
+.pc-list strong{ display: block; font-size: 15px; }
+.pc-d{ display: block; font-size: 13.5px; color: var(--text-dim); line-height: 1.5; margin-top: 2px; white-space: pre-line; }
+.pc-list li.done strong{ color: var(--green); }
+.pc-list li.done .pc-d{ opacity: .55; }
+.pc-list label{ text-transform: none; letter-spacing: normal; font-weight: 400; color: var(--text); font-size: 14px; }
