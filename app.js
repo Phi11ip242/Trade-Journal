@@ -366,6 +366,8 @@
     if(x.outcome && x.outcome !== "Still open" && !x.exitTime) t.push("hit time");
     return t;
   }
+  // Colour per outcome: green TP, orange BE, red SL, blue manual close, grey open.
+  function sbOutCls(o){ return o === "TP hit" ? "o-tp" : o === "BE" ? "o-be" : o === "SL hit" ? "o-sl" : o === "Closed manually" ? "o-man" : o === "Still open" ? "o-open" : ""; }
   function sbCalc(x){
     var pip = 0.1, sgn = x.direction === "Sell" ? -1 : 1;
     var slP = (x.entry !== null && x.sl !== null) ? (x.entry - x.sl) * sgn / pip : null;
@@ -2136,7 +2138,7 @@
       $("sb-confirm").innerHTML = chips("confirm", SB_CONFIRMS, st.confirms);
       $("sb-slr").innerHTML = chips("slr", SB_SL_REASONS, st.slReason);
       $("sb-tpt").innerHTML = chips("tpSlot", SB_SLOT_KEYS.concat(["other"]), st.tpSlot, { label: slotLabel });
-      $("sb-outcome").innerHTML = chips("outcome", SB_OUTCOMES, st.outcome);
+      $("sb-outcome").innerHTML = chips("outcome", SB_OUTCOMES, st.outcome, { cls: sbOutCls });
       $("sb-grade").innerHTML = chips("grade", SB_GRADES, st.grade);
       $("sb-mfe-open").innerHTML = chips("mfeOpen", ["Still running"], st.mfeOpen ? "Still running" : "");
       $("sb-be-hint").textContent = c.bePrice !== null ? "= SL to BE when price reached " + c.bePrice.toFixed(2) : "Pips in profit from your entry";
@@ -2255,7 +2257,7 @@
       box.innerHTML = "<strong>Already in this session:</strong>" + mates.map(function(x, i){
         var c = sbCalc(x);
         return '<div class="sb-mate" data-id="' + escapeHtml(x.id) + '"><span>' + (i + 1) + ". " + x.direction + " " + (x.entry !== null ? x.entry : "") + (x.time ? " @ " + escapeHtml(x.time) : "") +
-          (x.outcome ? " · " + escapeHtml(x.outcome) : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") + '</span><button type="button" class="ghost small" data-mate="' + escapeHtml(x.id) + '">Edit</button></div>';
+          (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") + '</span><button type="button" class="ghost small" data-mate="' + escapeHtml(x.id) + '">Edit</button></div>';
       }).join("") + '<div class="hint">The story, bias and pools above are shared by every entry in this session. Fill the trade below for the next entry.</div>';
     }
     $("sb-mates").addEventListener("click", function(ev){
@@ -2380,10 +2382,10 @@
           var c = sbCalc(x);
           var head = x.direction ? (trades.length > 1 ? "<span class=\"sb-n\">" + (trades.indexOf(x) + 1) + ".</span> " : "") + '<strong class="' + (x.direction === "Buy" ? "pos" : "neg") + '">' + x.direction + "</strong> " + escapeHtml(c.trend) +
             (x.entry !== null ? " · " + x.entry + (x.time ? " @ " + escapeHtml(x.time) : "") : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") +
-            (x.outcome ? ' · <strong>' + escapeHtml(x.outcome) + "</strong>" : "") + (x.mfe !== null ? " · +" + x.mfe + "p max" : "") +
+            (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (x.mfe !== null ? " · +" + x.mfe + "p max" : "") +
             (c.beGap !== null && c.beGap <= 5 ? ' · <span class="sb-close">BE close call ' + (c.beGap <= 0 ? "(touched)" : c.beGap.toFixed(1) + "p") + "</span>" : "") : "<em>No trade</em>";
           var tags = [].concat(x.confluences, x.smt.length ? ["SMT: " + x.smt.join(", ") + (x.smtTf ? " " + x.smtTf : "")] : [], x.confirms, x.grade ? ["Grade " + x.grade] : []);
-          return '<div class="sb-entry" data-id="' + escapeHtml(x.id) + '"><div class="sb-entry-top"><div class="sb-line">' + head + '</div><span class="bts-acts"><button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
+          return '<div class="sb-entry ' + sbOutCls(x.outcome) + '" data-id="' + escapeHtml(x.id) + '"><div class="sb-entry-top"><div class="sb-line">' + head + '</div><span class="bts-acts"><button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
             (sbTodo(x).length ? '<div class="sb-todo">To finish: ' + escapeHtml(sbTodo(x).join(", ")) + "</div>" : "") +
             (tags.length ? '<div class="sb-tags">' + tags.map(function(t){ return "<span>" + escapeHtml(t) + "</span>"; }).join("") + "</div>" : "") +
             (x.direction ? '<div class="sb-small">SL ' + (x.sl === null ? "—" : x.sl) + (x.slReason ? " (" + escapeHtml(x.slReason) + ")" : "") + " · TP " + (x.tp === null ? "—" : x.tp) + (x.tpSlot ? " (" + escapeHtml(sbSlotName(x.tpSlot) + (sbSlotText(x.liq[x.tpSlot]) ? ": " + sbSlotText(x.liq[x.tpSlot]) : "")) + ")" : x.tpTarget ? " (" + escapeHtml(x.tpTarget) + ")" : "") +
