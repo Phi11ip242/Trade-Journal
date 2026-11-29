@@ -1186,3 +1186,6 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .pc-list li.done strong{ color: var(--green); }
 .pc-list li.done .pc-d{ opacity: .55; }
 .pc-list label{ text-transform: none; letter-spacing: normal; font-weight: 400; color: var(--text); font-size: 14px; }
+.sb-note-row{ display: flex; gap: 8px; align-items: center; }
+.sb-note-row #sb-note-time{ width: 76px; flex: none; text-align: center; min-height: 40px; font-size: 16px; }
+.sb-note-row #sb-note-text{ flex: 1; min-height: 40px; font-size: 16px; }

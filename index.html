@@ -272,13 +272,11 @@
       <div id="pc-body"></div>
     </details>
     <div class="panel">
-      <h2 class="form-title">Session backtest</h2>
-      <div class="hint">One session at a time: tap the bias and liquidity pools, write what you see, then the trade (or "No trade"). Saving keeps the bias, pools and story, so the next trade or session starts filled in.</div>
+      <h2 class="form-title">Day backtest</h2>
+      <div class="hint">One log for the whole day: bias reads, pools and the story run through the day, and every entry gets a time — its session (Asia / London / New York) is set from that time. Saving keeps the day, so the next entry starts filled in.</div>
       <form id="sb-form" novalidate>
         <div class="grid field-gap">
           <div class="field"><label for="sb-date">Date (on the chart)</label><input type="date" id="sb-date"></div>
-          <div class="field"><span class="label">Session</span><div class="bt-chips" id="sb-session"></div></div>
-          <div class="field"><span class="label">Was it…</span><div class="bt-chips" id="sb-taken"></div></div>
         </div>
         <fieldset>
           <legend>Bias</legend>
@@ -311,13 +309,15 @@
         </fieldset>
         <fieldset>
           <legend>What I see</legend>
-          <textarea id="sb-story" class="bts-story" placeholder="e.g. Price ranged all Asia, Asia high and low became the liquidity. 07:35 XAU and XAG swept the Asia high, EUR didn't..."></textarea>
+          <textarea id="sb-story" class="bts-story" placeholder="The whole day, as you go: 02:40 check… 07:35 XAU and XAG swept the Asia high, EUR didn't…"></textarea>
+          <div class="sb-note-row field-gap"><input type="text" id="sb-note-time" inputmode="numeric" placeholder="09:40" aria-label="Chart time"><input type="text" id="sb-note-text" placeholder="Quick note at this chart time…" aria-label="Note"><button type="button" class="ghost small" id="sb-note-add">Add</button></div>
         </fieldset>
         <fieldset>
           <legend>Trade<span id="sb-entry-no"></span></legend>
           <div class="sb-mates" id="sb-mates" hidden></div>
-          <div class="sb-dir-row field-gap"><div class="bt-chips" id="sb-dir"></div><span id="sb-trend" class="sb-trend"></span></div>
+          <div class="sb-dir-row field-gap"><div class="bt-chips" id="sb-dir"></div><span id="sb-trend" class="sb-trend"></span><span id="sb-session-auto" class="hint"></span></div>
           <div id="sb-trade" hidden>
+            <div class="field field-gap"><span class="label">This entry was…</span><div class="bt-chips" id="sb-taken"></div></div>
             <div class="field field-gap"><span class="label">Confluences</span><div class="bt-chips" id="sb-conf"></div></div>
             <div class="field field-gap" id="sb-sweep-row" hidden><span class="label">Which liquidity was swept</span><div class="bt-chips" id="sb-sweep"></div></div>
             <div class="field field-gap" id="sb-smt-row" hidden><span class="label">SMT</span><div class="bt-chips" id="sb-smt"></div></div>
@@ -353,7 +353,7 @@
         <div class="form-error field-gap" id="sb-error" hidden></div>
         <div class="form-actions field-gap">
           <button type="submit" class="primary" id="sb-save">Save</button>
-          <button type="button" class="ghost" id="sb-next">Next session →</button>
+          <button type="button" class="ghost" id="sb-next">Next day →</button>
           <button type="button" class="ghost" id="sb-clear">Clear</button>
           <button type="button" class="ghost" id="sb-cancel" hidden>Cancel edit</button>
           <span class="hint" id="sb-saved" hidden>Saved ✓ — context kept for the next trade</span>
@@ -362,7 +362,7 @@
     </div>
 
     <div class="panel" id="sb-log-panel">
-      <h2 class="panel-title">Session log <span class="hint" id="sb-shown"></span></h2>
+      <h2 class="panel-title">Backtest log <span class="hint" id="sb-shown"></span></h2>
       <div class="sb-filters">
         <div class="bt-chips" id="sb-filter">
           <button type="button" class="bt-chip sb-chip" data-f="all">All</button>
