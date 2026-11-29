@@ -224,7 +224,8 @@
       psychReadAt: "",         // last time the Psychology tab was marked as read
       backtests: [],                      // practice trades (Backtest tab)
       btStories: [],                      // quick replay stories (Backtest tab): date + what I saw
-      btSessions: []                      // session backtests: bias, pools, story and the trade (Backtest tab)
+      btSessions: [],                     // session backtests: bias, pools, story and the trade (Backtest tab)
+      preCheck: null                      // pre-session checklist (Backtest tab); null = the default below
     };
   }
 
@@ -249,7 +250,7 @@
   }
 
   var SETTINGS_KEYS = ["startingDeposit", "depositsWithdrawals", "riskOwnPremium", "riskGrindInst", "defaultStop", "maxDrawdown",
-    "splitStopsPremium", "splitStopsGrind", "pairs", "cashFlows", "sizing", "accounts", "psychology", "psychReadAt", "backtests", "btStories", "btSessions"];
+    "splitStopsPremium", "splitStopsGrind", "pairs", "cashFlows", "sizing", "accounts", "psychology", "psychReadAt", "backtests", "btStories", "btSessions", "preCheck"];
 
   // ---- quick replay stories ----
   // The fast way to backtest: pick the date, write what you saw. Structure
@@ -264,6 +265,24 @@
       createdAt: Number(x.createdAt) || Date.now(),
       updatedAt: Number(x.updatedAt) || Number(x.createdAt) || Date.now()
     };
+  }
+
+  // ---- pre-session checklist ----
+  var PRECHECK_DEFAULT = {
+    intro: "Arrive at the chart 20 min before the session starts. Have everything ready: phone charged, laptop and screens on, the 3 charts (XAU, XAG, EUR) refreshed and clean for the session.",
+    steps: [
+      { t: "News", d: "Check if there's news for the day and flag any high-impact (red folder) news." },
+      { t: "XAU bias + fresh FVGs", d: "Check XAU Daily, 4H, 1H, 15M and line up the most recent structure biases. While doing this, mark any fresh, high-value FVGs you want to trade from. Important: we never trade TO something, we trade FROM something — we need a base to go off." },
+      { t: "Liquidity pools", d: "Check the liquidity pools above and below price: what's been taken out recently and what's left open to go get. Mark the ones that are open." },
+      { t: "SMT with the other pairs", d: "Mark XAG and EUR's liquidity pools to see if they're the same or different. If an SMT is already happening, react and look for an entry. Same with the FVGs: if we're already in a fresh POI, see if you can look for an entry straight away." },
+      { t: "Tell the story", d: "If there's no reason to act now: what do you see? Price, what's above, what's below, where does it need to go for us to do anything — liquidity, FVGs and so on." },
+      { t: "Patience and execution", d: "Wait for your POIs and setups to form, don't chase them. Execute once the setup forms and everything aligns (or mostly aligns for a weaker setup). Ask: am I willing to lose on this setup right here? Yes → enter. No → patience, wait for a better setup." }
+    ]
+  };
+  function normalizePreCheck(p){
+    if(!p || !Array.isArray(p.steps)) return null;
+    var steps = p.steps.map(function(x){ return { t: str(x && x.t).slice(0, 120), d: str(x && x.d).slice(0, 2000) }; }).filter(function(x){ return x.t || x.d; }).slice(0, 20);
+    return steps.length ? { intro: str(p.intro).slice(0, 2000), steps: steps } : null;
   }
 
   // ---- session backtests ----
@@ -611,6 +630,7 @@
     d.backtests = Array.isArray(s.backtests) ? s.backtests.map(normalizeBacktest) : [];
     d.btStories = Array.isArray(s.btStories) ? s.btStories.map(normalizeStory).filter(function(x){ return x.story; }) : [];
     d.btSessions = Array.isArray(s.btSessions) ? s.btSessions.map(normalizeSB) : [];
+    d.preCheck = normalizePreCheck(s.preCheck);
     var book = normalizeBook(s.psychology);
     if(book) d.psychology = book;
     d.psychReadAt = /^\d{4}-\d{2}-\d{2}$/.test(str(s.psychReadAt)) ? str(s.psychReadAt) : "";
@@ -2089,6 +2109,66 @@
       renderBacktests();
       renderStories();
     };
+  })();
+
+  // ---------- pre-session checklist (Backtest tab) ----------
+  // Tick the steps as you go; ticks live in this browser only and clear
+  // themselves 3 hours after the first tick (one session), or with Reset.
+  (function(){
+    function $(id){ return document.getElementById(id); }
+    var box = $("pc"); if(!box) return;
+    var KEY = "tj-precheck-ticks", editing = false;
+    function data(){ return settings.preCheck || PRECHECK_DEFAULT; }
+    function ticks(){
+      try{ var v = JSON.parse(localStorage.getItem(KEY) || "null"); if(v && Date.now() - v.at < 3 * 3600 * 1000) return v.on || []; }catch(e){}
+      return [];
+    }
+    function setTicks(on){ try{ var v = JSON.parse(localStorage.getItem(KEY) || "null"); var at = (v && on.length && Date.now() - v.at < 3 * 3600 * 1000) ? v.at : Date.now();
+      localStorage.setItem(KEY, JSON.stringify({ at: at, on: on })); }catch(e){} }
+    function render(){
+      var d = data(), on = ticks();
+      $("pc-progress").textContent = on.length ? on.length + "/" + d.steps.length + " done" : "";
+      $("pc-progress").className = "pc-progress" + (on.length >= d.steps.length ? " all" : "");
+      if(editing){
+        $("pc-body").innerHTML = '<div class="field"><label for="pc-intro">Before you start</label><textarea id="pc-intro" rows="3"></textarea></div>' +
+          '<div class="field field-gap"><label for="pc-steps">Steps — one per block: first line is the step name, the lines under it the detail; leave an empty line between steps</label><textarea id="pc-steps" rows="16"></textarea></div>' +
+          '<div class="form-actions field-gap"><button type="button" class="primary" id="pc-save">Save checklist</button><button type="button" class="ghost" id="pc-cancel">Cancel</button><button type="button" class="ghost" id="pc-default">Back to my original list</button></div>';
+        $("pc-intro").value = d.intro;
+        $("pc-steps").value = d.steps.map(function(x){ return x.t + "\n" + x.d; }).join("\n\n");
+        return;
+      }
+      $("pc-body").innerHTML = (d.intro ? '<p class="pc-intro">' + escapeHtml(d.intro) + "</p>" : "") +
+        '<ol class="pc-list">' + d.steps.map(function(x, i){
+          var done = on.indexOf(i) !== -1;
+          return '<li class="' + (done ? "done" : "") + '"><label><input type="checkbox" data-i="' + i + '"' + (done ? " checked" : "") + '><span><strong>' + escapeHtml(x.t) + "</strong>" +
+            (x.d ? '<span class="pc-d">' + escapeHtml(x.d) + "</span>" : "") + "</span></label></li>";
+        }).join("") + "</ol>" +
+        '<div class="form-actions field-gap"><button type="button" class="ghost small" id="pc-reset">Reset ticks</button><button type="button" class="ghost small" id="pc-edit">Edit checklist</button></div>';
+    }
+    box.addEventListener("change", function(ev){
+      var cb = ev.target.closest("input[data-i]"); if(!cb) return;
+      var on = ticks(), i = +cb.dataset.i, k = on.indexOf(i);
+      if(cb.checked && k === -1) on.push(i); if(!cb.checked && k !== -1) on.splice(k, 1);
+      setTicks(on); render();
+    });
+    box.addEventListener("click", function(ev){
+      var id = ev.target.id;
+      if(id === "pc-reset"){ try{ localStorage.removeItem(KEY); }catch(e){} render(); }
+      else if(id === "pc-edit"){ editing = true; render(); }
+      else if(id === "pc-cancel"){ editing = false; render(); }
+      else if(id === "pc-default"){ $("pc-intro").value = PRECHECK_DEFAULT.intro; $("pc-steps").value = PRECHECK_DEFAULT.steps.map(function(x){ return x.t + "\n" + x.d; }).join("\n\n"); }
+      else if(id === "pc-save"){
+        var steps = $("pc-steps").value.replace(/\r/g, "").split(/\n\s*\n/).map(function(block){
+          var lines = block.trim().split("\n"); return { t: (lines.shift() || "").trim(), d: lines.join("\n").trim() };
+        }).filter(function(x){ return x.t || x.d; });
+        settings.preCheck = normalizePreCheck({ intro: $("pc-intro").value.trim(), steps: steps });
+        saveSettings(); editing = false;
+        try{ localStorage.removeItem(KEY); }catch(e){}
+        render();
+      }
+    });
+    var prev = renderers.backtest;
+    renderers.backtest = function(){ if(prev) prev(); if(!editing) render(); };
   })();
 
   // ---------- session backtest (Backtest tab) ----------
