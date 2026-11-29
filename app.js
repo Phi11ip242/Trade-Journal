@@ -2140,7 +2140,8 @@
       $("sb-grade").innerHTML = chips("grade", SB_GRADES, st.grade);
       $("sb-mfe-open").innerHTML = chips("mfeOpen", ["Still running"], st.mfeOpen ? "Still running" : "");
       $("sb-be-hint").textContent = c.bePrice !== null ? "= SL to BE when price reached " + c.bePrice.toFixed(2) : "Pips in profit from your entry";
-      $("sb-beclose-hint").textContent = c.beGap === null ? "Only if it came close to your BE. Leave empty if not." :
+      $("sb-beclose-label").textContent = st.direction === "Sell" ? "Highest price after BE (only if it came close)" : "Lowest price after BE (only if it came close)";
+      $("sb-beclose-hint").textContent = c.beGap === null ? "The wick's " + (st.direction === "Sell" ? "high" : "low") + " closest to your entry, not the BE price itself. Leave empty if it never came close." :
         c.beGap <= 0 ? "The chart touched your BE line — you'd have been out at BE." :
         "Stayed " + c.beGap.toFixed(1) + " pips from BE" + (st.direction === "Sell" ? " on the chart. Sells close on the ask, so the spread (~3 pips) counts against this." : " (buys close on the bid, which is the chart price).") +
         (c.beGap <= 5 ? " Close call." : "");
