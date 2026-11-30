@@ -2286,6 +2286,7 @@
         "Stayed " + c.beGap.toFixed(1) + " pips from BE" + (st.direction === "Sell" ? " on the chart. Sells close on the ask, so the spread (~3 pips) counts against this." : " (buys close on the bid, which is the chart price).") +
         (c.beGap <= 5 ? " Close call." : "");
       renderMates();
+      if(typeof showDraft === "function") showDraft();
       var todo = sbTodo(st);
       $("sb-todo-now").textContent = st.direction && todo.length ? "Not finished yet: " + todo.join(", ") + ". You can save now and finish it later." : "";
       $("sb-readout").innerHTML = "<span>SL <strong>" + fmt(c.slPips) + " pips</strong></span><span>TP <strong>" + fmt(c.tpPips) +
@@ -2305,6 +2306,53 @@
       ["entry", "sl", "tp", "mfe", "mae", "beAt", "beClose"].forEach(function(k){ $("sb-" + k).value = st[k] === null ? "" : st[k]; });
       $("sb-time").value = st.time; $("sb-exit-time").value = st.exitTime; $("sb-plan").value = st.plan; $("sb-notes").value = st.notes;
     }
+    // ---- unsaved work is never lost ----
+    // Everything typed is kept as a draft per day in this browser until it's saved.
+    var DRAFT_KEY = "tj-sb-drafts";
+    function drafts(){ try{ return JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}") || {}; }catch(e){ return {}; } }
+    function putDrafts(d){ try{ localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); }catch(e){} }
+    var SHARED = ["story", "poolsNote", "bias", "biasTime", "biasUpdates", "liq"];
+    function sharedKey(x){ return JSON.stringify(SHARED.map(function(k){ return x[k]; })); }
+    function savedFor(date){ return list().filter(function(x){ return x.date === date; }).sort(function(a, b){ return b.updatedAt - a.updatedAt; })[0] || null; }
+    function saveDraft(){
+      if(!st || !st.date) return;
+      var d = drafts(), saved = editing ? list().filter(function(x){ return x.id === editing; })[0] : savedFor(st.date);
+      var changed = !saved ? !!(st.story.trim() || st.direction) : (sharedKey(saved) !== sharedKey(st) || (editing && JSON.stringify(normalizeSB(saved)) !== JSON.stringify(normalizeSB(st))) || (!editing && !!st.direction));
+      if(changed) d[st.date] = { at: Date.now(), editing: editing, st: st }; else delete d[st.date];
+      putDrafts(d); showDraft();
+    }
+    function clearDraft(date){ var d = drafts(); delete d[date]; putDrafts(d); }
+    function showDraft(){
+      var el = $("sb-draft"); if(!el) return;
+      var d = drafts(), mine = d[st && st.date];
+      var others = Object.keys(d).filter(function(k){ return !st || k !== st.date; }).sort();
+      var html = "";
+      if(mine && sharedKey(mine.st) !== sharedKey(st)){
+        html += '<div><strong>Unsaved changes for ' + escapeHtml(mine.st.date) + "</strong> from " + new Date(mine.at).toTimeString().slice(0, 5) +
+          ' <button type="button" class="ghost small" data-draft="' + escapeHtml(mine.st.date) + '">Restore them</button></div>';
+      }
+      if(others.length) html += '<div>Unsaved work on ' + others.map(function(k){ return '<button type="button" class="ghost small" data-draft="' + escapeHtml(k) + '">' + escapeHtml(k) + "</button>"; }).join(" ") + "</div>";
+      el.innerHTML = html; el.hidden = !html;
+    }
+    $("sb-draft").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-draft]"); if(!b) return;
+      var dr = drafts()[b.dataset.draft]; if(!dr) return;
+      editing = dr.editing && list().some(function(x){ return x.id === dr.editing; }) ? dr.editing : null;
+      st = normalizeSB(dr.st); writeInputs(); render(); err("");
+      $("sb-save").textContent = editing ? "Save changes" : "Save"; $("sb-cancel").hidden = !editing;
+      showDraft();
+    });
+    // Open an entry for editing. Same day: keep what's been typed for the day
+    // (story, bias, pools are shared), so a newer narration isn't replaced.
+    function loadEntry(x){
+      readInputs(); saveDraft();
+      var cur = st, sameDay = cur && cur.date === x.date;
+      editing = x.id; st = normalizeSB(JSON.parse(JSON.stringify(x)));
+      if(sameDay) SHARED.forEach(function(k){ st[k] = JSON.parse(JSON.stringify(cur[k])); });
+      writeInputs(); render(); err(""); showDraft();
+      $("sb-save").textContent = "Save changes"; $("sb-cancel").hidden = false;
+    }
+
     var MULTI = { conf: "confluences", smt: "smt", fvgTf: "fvgTfs", obst: "obstacles", confirm: "confirms" };
     var ONE_TOGGLE = { mfeOpen: 1 };
     var ONE = { session: "session", taken: "taken", sweepSlot: "sweepSlot", smtTf: "smtTf", slr: "slReason", tpSlot: "tpSlot", outcome: "outcome", grade: "grade" };
@@ -2339,6 +2387,9 @@
       render();
     });
     form.addEventListener("input", function(ev){ if(/sb-(entry|sl|tp|beAt|beClose|mfe|mae|exit-time)$/.test(ev.target.id)){ readInputs(); render(); } });
+    var draftT = null;
+    form.addEventListener("input", function(){ clearTimeout(draftT); draftT = setTimeout(function(){ readInputs(); saveDraft(); }, 400); });
+    form.addEventListener("click", function(ev){ if(ev.target.closest("button[data-g]")) setTimeout(saveDraft, 0); });
     form.addEventListener("change", function(ev){ if(/^sb-liq-..-formed$/.test(ev.target.id) || ev.target.id === "sb-date"){ readInputs(); SB_SLOT_KEYS.forEach(function(k){ $("sb-liq-" + k + "-age").textContent = slotAge(st.liq[k]); }); } });
     // Prefill from the latest log of the same date: bias, pools and story carry on.
     function contextFor(date){
@@ -2346,7 +2397,8 @@
       // the same day: carry on with it; a new day starts clean
       return same ? { date: date, taken: same.taken, bias: same.bias, biasTime: same.biasTime, biasUpdates: same.biasUpdates, liq: same.liq, poolsNote: same.poolsNote, story: same.story } : { date: date };
     }
-    $("sb-date").addEventListener("change", function(){ if(editing) return; readInputs(); var keepStory = st.story; st = blank(contextFor(st.date)); st.story = keepStory; writeInputs(); render(); });
+    $("sb-date").addEventListener("change", function(){ if(editing) return; var prevDate = st.date; readInputs(); var keep = JSON.parse(JSON.stringify(st)); keep.date = prevDate;
+      (function(){ var cur = st; st = normalizeSB(keep); saveDraft(); st = cur; })(); var keepStory = st.story; st = blank(contextFor(st.date)); st.story = keepStory; writeInputs(); render(); });
     function err(t){ var e = $("sb-error"); e.textContent = t || ""; e.hidden = !t; }
     form.addEventListener("submit", function(ev){
       ev.preventDefault(); readInputs();
@@ -2382,6 +2434,7 @@
     }
     // keep the session context for the next entry
     function afterSave(rec){
+      clearDraft(rec.date);
       st = blank({ date: rec.date, session: rec.session, taken: rec.taken, bias: rec.bias, biasTime: rec.biasTime, biasUpdates: rec.biasUpdates, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story });
       writeInputs(); render(); renderLog();
       $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true;
@@ -2406,12 +2459,11 @@
     $("sb-mates").addEventListener("click", function(ev){
       var b = ev.target.closest("button[data-mate]"); if(!b) return;
       var x = list().filter(function(y){ return y.id === b.dataset.mate; })[0]; if(!x) return;
-      editing = x.id; st = normalizeSB(JSON.parse(JSON.stringify(x))); writeInputs(); render(); err("");
-      $("sb-save").textContent = "Save changes"; $("sb-cancel").hidden = false;
+      loadEntry(x);
       $("sb-dir").scrollIntoView({ block: "center" });
     });
     $("sb-next").addEventListener("click", function(){
-      readInputs();
+      readInputs(); saveDraft();
       var nd = new Date(st.date + "T00:00:00"); do { nd.setDate(nd.getDate() + 1); } while(nd.getDay() === 6 || nd.getDay() === 0);
       var nds = nd.getFullYear() + "-" + String(nd.getMonth() + 1).padStart(2, "0") + "-" + String(nd.getDate()).padStart(2, "0");
       var next = blank(Object.assign(contextFor(nds), list().some(function(x){ return x.date === nds; }) ? {} : { taken: st.taken, bias: sbBiasRows(st).slice(-1)[0].bias }));
@@ -2429,8 +2481,8 @@
     }
     $("sb-note-add").addEventListener("click", addNote);
     $("sb-note-text").addEventListener("keydown", function(ev){ if(ev.key === "Enter"){ ev.preventDefault(); addNote(); } });
-    $("sb-clear").addEventListener("click", function(){ readInputs(); editing = null; st = blank({ date: st.date, taken: st.taken }); writeInputs(); render(); err(""); $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true; });
-    $("sb-cancel").addEventListener("click", function(){ editing = null; st = blank(contextFor(st.date)); writeInputs(); render(); $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true; });
+    $("sb-clear").addEventListener("click", function(){ readInputs(); saveDraft(); editing = null; st = blank({ date: st.date, taken: st.taken }); writeInputs(); render(); err(""); $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true; });
+    $("sb-cancel").addEventListener("click", function(){ readInputs(); saveDraft(); editing = null; st = blank(contextFor(st.date)); writeInputs(); render(); $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true; });
 
     // ---- log + stats ----
     function rowStats(rows){
@@ -2577,7 +2629,7 @@
         return;
       }
       if(btn.dataset.act === "edit"){
-        editing = id; st = normalizeSB(JSON.parse(JSON.stringify(x))); writeInputs(); render(); err("");
+        loadEntry(x);
         $("sb-save").textContent = "Save changes"; $("sb-cancel").hidden = false;
         form.scrollIntoView({ block: "start" }); return;
       }
@@ -2589,7 +2641,7 @@
     renderers.backtest = function(){
       if(prev) prev();
       if(!st){ st = blank(contextFor(todayStr())); writeInputs(); }
-      render(); renderLog(); toast();
+      render(); renderLog(); toast(); showDraft();
     };
   })();
 
