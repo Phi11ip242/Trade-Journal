@@ -317,6 +317,10 @@
           <legend>Trade<span id="sb-entry-no"></span></legend>
           <div class="sb-mates" id="sb-mates" hidden></div>
           <div class="sb-dir-row field-gap"><div class="bt-chips" id="sb-dir"></div><span id="sb-trend" class="sb-trend"></span><span id="sb-session-auto" class="hint"></span></div>
+          <div id="sb-notrade" class="field-gap">
+            <div class="sb-note-row"><input type="text" id="sb-nt-time" inputmode="numeric" placeholder="16:40" aria-label="Chart time"><input type="text" id="sb-nt-why" placeholder="Why no trade? e.g. POI invalidated / no CHoCH / no retest / RR didn't fit" aria-label="Why no trade"></div>
+            <div class="hint">Saved as its own 'No trade' line for the day (its session is set from the time).</div>
+          </div>
           <div id="sb-trade" hidden>
             <div class="field field-gap"><span class="label">This entry was…</span><div class="bt-chips" id="sb-taken"></div></div>
             <div class="field field-gap"><span class="label">Confluences</span><div class="bt-chips" id="sb-conf"></div></div>

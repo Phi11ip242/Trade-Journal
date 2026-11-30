@@ -437,8 +437,7 @@
         liq: last.liq, poolsNote: last.poolsNote };
       g.forEach(function(x){ Object.assign(x, JSON.parse(JSON.stringify(shared))); });
     });
-    // a "No trade" note on a day that has entries is just part of the story now
-    return list.filter(function(x){ return x.direction || !list.some(function(y){ return y.date === x.date && y.direction; }); });
+    return list;
   }
   function sbCalc(x){
     var pip = 0.1, sgn = x.direction === "Sell" ? -1 : 1;
@@ -2262,7 +2261,7 @@
       $("sb-dir").innerHTML = chips("dir", ["No trade", "Buy", "Sell"], st.direction || "No trade");
       $("sb-trend").textContent = st.direction ? c.trend : "";
       $("sb-trend").className = "sb-trend " + (c.trend === "With trend" ? "with" : c.trend === "Counter trend" ? "counter" : "");
-      $("sb-trade").hidden = !st.direction; $("sb-result-set").hidden = !st.direction;
+      $("sb-trade").hidden = !st.direction; $("sb-result-set").hidden = !st.direction; $("sb-notrade").hidden = !!st.direction;
       $("sb-conf").innerHTML = chips("conf", SB_CONFLUENCES, st.confluences);
       var has = function(x){ return st.confluences.indexOf(x) !== -1; };
       $("sb-sweep-row").hidden = !has("Liquidity sweep");
@@ -2299,12 +2298,14 @@
       ["entry", "sl", "tp", "mfe", "mae", "beAt", "beClose"].forEach(function(k){ st[k] = num($("sb-" + k).value); });
       st.time = $("sb-time").value.trim(); st.exitTime = $("sb-exit-time").value.trim();
       st.plan = $("sb-plan").value; st.notes = $("sb-notes").value;
+      if(!st.direction){ st.time = $("sb-nt-time").value.trim(); st.notes = $("sb-nt-why").value; }
     }
     function writeInputs(){
       $("sb-date").value = st.date; $("sb-story").value = st.story; $("sb-pools-note").value = st.poolsNote;
       SB_SLOT_KEYS.forEach(function(k){ $("sb-liq-" + k + "-price").value = st.liq[k].price === null ? "" : st.liq[k].price; $("sb-liq-" + k + "-formed").value = st.liq[k].formed; });
       ["entry", "sl", "tp", "mfe", "mae", "beAt", "beClose"].forEach(function(k){ $("sb-" + k).value = st[k] === null ? "" : st[k]; });
       $("sb-time").value = st.time; $("sb-exit-time").value = st.exitTime; $("sb-plan").value = st.plan; $("sb-notes").value = st.notes;
+      $("sb-nt-time").value = st.direction ? "" : st.time; $("sb-nt-why").value = st.direction ? "" : st.notes;
     }
     // ---- unsaved work is never lost ----
     // Everything typed is kept as a draft per day in this browser until it's saved.
@@ -2366,7 +2367,8 @@
       else if(g === "biasDel"){ st.biasUpdates.splice(+v - 1, 1); }
       else if(g.indexOf("liq-") === 0){ var lk = g.slice(4), lp = st.liq[lk].pools, li = lp.indexOf(v); if(li === -1) lp.push(v); else lp.splice(li, 1);
         var ord = lk.charAt(0) === "a" ? SB_HIGHS : SB_LOWS; lp.sort(function(a, b){ return ord.indexOf(a) - ord.indexOf(b); }); }
-      else if(g === "dir") st.direction = v === "No trade" ? "" : v;
+      else if(g === "dir"){ var wasNo = !st.direction; st.direction = v === "No trade" ? "" : v;
+        if(wasNo !== !st.direction){ writeInputs(); } }
       else if(ONE_TOGGLE[g]) st.mfeOpen = !st.mfeOpen;
       else if(MULTI[g]){
         var arr = st[MULTI[g]], i = arr.indexOf(v);
@@ -2407,21 +2409,14 @@
         if(st.entry === null || st.sl === null) return err("A trade needs at least the entry and the SL.");
         var c = sbCalc(st); if(!(c.slPips > 0)) return err("The SL is on the wrong side for a " + st.direction.toLowerCase() + ".");
         if(st.tp !== null && !(c.tpPips > 0)) return err("The TP is on the wrong side for a " + st.direction.toLowerCase() + ".");
-      } else if(!st.story.trim()) return err("No trade: write what you saw in the story box.");
+      } else if(!st.notes.trim()) return err("No trade: say why not (one line is enough).");
       err("");
       var rec = normalizeSB(Object.assign({}, st, { updatedAt: Date.now() }));
+      rec.session = sbSessionOf(rec);
       var sameSession = function(x){ return x.date === rec.date && x.id !== editing; };
       var mates = list().filter(sameSession);
-      // A "No trade" note in a session that already has entries just updates their shared story.
-      if(!rec.direction && mates.some(function(x){ return x.direction; })){
-        settings.btSessions = list().map(function(x){ return sameSession(x) ? syncSession(x, rec) : x; });
-        if(editing && !list().filter(function(x){ return x.id === editing; })[0].direction) settings.btSessions = list().filter(function(x){ return x.id !== editing; });
-        saveSettings(); editing = null; afterSave(rec); return;
-      }
-      // Bias, pools and story belong to the session: keep every entry in it in step,
-      // and drop an earlier "No trade" note once a real entry exists.
-      settings.btSessions = list().filter(function(x){ return !(rec.direction && sameSession(x) && !x.direction); })
-        .map(function(x){ return sameSession(x) ? syncSession(x, rec) : x; });
+      // Bias, pools and story belong to the day: keep every entry and no-trade note in step.
+      settings.btSessions = list().map(function(x){ return sameSession(x) ? syncSession(x, rec) : x; });
       if(editing){ rec.createdAt = (list().filter(function(x){ return x.id === editing; })[0] || {}).createdAt || Date.now(); rec.id = editing;
         settings.btSessions = list().map(function(x){ return x.id === editing ? rec : x; }); }
       else { rec.id = makeId(); rec.createdAt = Date.now(); settings.btSessions = list().concat([rec]); }
@@ -2442,7 +2437,7 @@
     }
     // Entries already saved in the session on the form, so a 2nd/3rd entry builds on the story.
     function renderMates(){
-      var mates = list().filter(function(x){ return x.date === st.date && x.direction && x.id !== editing; })
+      var mates = list().filter(function(x){ return x.date === st.date && x.id !== editing && (x.direction || x.notes || x.time); })
         .sort(function(a, b){ return (a.time || "") < (b.time || "") ? -1 : (a.time || "") > (b.time || "") ? 1 : a.createdAt - b.createdAt; });
       var box = $("sb-mates");
       $("sb-entry-no").textContent = st.direction ? " — entry " + (editing ? (list().filter(function(x){ return x.date === st.date && x.direction; })
@@ -2452,7 +2447,9 @@
       box.hidden = false;
       box.innerHTML = "<strong>Already logged today:</strong>" + mates.map(function(x, i){
         var c = sbCalc(x);
-        return '<div class="sb-mate" data-id="' + escapeHtml(x.id) + '"><span>' + (i + 1) + ". " + escapeHtml(sbSessionOf(x)) + " · " + x.direction + " " + (x.entry !== null ? x.entry : "") + (x.time ? " @ " + escapeHtml(x.time) : "") +
+        if(!x.direction) return '<div class="sb-mate" data-id="' + escapeHtml(x.id) + '"><span>' + escapeHtml((x.time ? x.time + " " : "") + sbSessionOf(x)) + ' · <span class="sb-out o-open">No trade</span> ' + escapeHtml((x.notes || "").slice(0, 60)) +
+          '</span><button type="button" class="ghost small" data-mate="' + escapeHtml(x.id) + '">Edit</button></div>';
+        return '<div class="sb-mate" data-id="' + escapeHtml(x.id) + '"><span>' + escapeHtml(sbSessionOf(x)) + " · " + x.direction + " " + (x.entry !== null ? x.entry : "") + (x.time ? " @ " + escapeHtml(x.time) : "") +
           (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") + '</span><button type="button" class="ghost small" data-mate="' + escapeHtml(x.id) + '">Edit</button></div>';
       }).join("") + '<div class="hint">The story, bias and pools above are shared by the whole day. Fill the trade below for the next entry.</div>';
     }
@@ -2593,7 +2590,8 @@
             (x.taken !== "Backtest" ? '<span class="bts-pill">' + escapeHtml(x.taken) + "</span> " : "") + '<strong class="' + (x.direction === "Buy" ? "pos" : "neg") + '">' + x.direction + "</strong> " + escapeHtml(c.trend) +
             (x.entry !== null ? " · " + x.entry + (x.time ? " @ " + escapeHtml(x.time) : "") : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") +
             (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (x.mfe !== null ? " · +" + x.mfe + "p max" : "") +
-            (c.beGap !== null && c.beGap <= 5 ? ' · <span class="sb-close">BE close call ' + (c.beGap <= 0 ? "(touched)" : c.beGap.toFixed(1) + "p") + "</span>" : "") : "<em>No trade today</em>";
+            (c.beGap !== null && c.beGap <= 5 ? ' · <span class="sb-close">BE close call ' + (c.beGap <= 0 ? "(touched)" : c.beGap.toFixed(1) + "p") + "</span>" : "") : ('<span class="bts-pill">' + escapeHtml(sbSessionOf(x)) + "</span> " + (x.time ? escapeHtml(x.time) + " " : "") + '<span class="sb-out o-open">No trade</span>' +
+              (x.notes ? " — " + escapeHtml(x.notes) : ""));
           var tags = [].concat(x.confluences, x.smt.length ? ["SMT: " + x.smt.join(", ") + (x.smtTf ? " " + x.smtTf : "")] : [], x.confirms, x.grade ? ["Grade " + x.grade] : []);
           return '<div class="sb-entry ' + sbOutCls(x.outcome) + '" data-id="' + escapeHtml(x.id) + '"><div class="sb-entry-top"><div class="sb-line">' + head + '</div><span class="bts-acts">' + (x.direction && x.taken === "Taken live" ? '<button type="button" class="ghost small sb-copy" data-act="copy">' + (x.copiedAt ? "Copied ✓ again" : "Copy to Trade Log") + "</button>" : "") +
             '<button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
@@ -2604,7 +2602,7 @@
               (c.beGap !== null ? " · came back to " + x.beClose + " = " + (c.beGap <= 0 ? "touched BE" : c.beGap.toFixed(1) + "p from BE") : "") + (x.exitTime ? " · out " + escapeHtml(x.exitTime) : "") +
               (x.sweepSlot ? " · swept " + escapeHtml(sbSlotName(x.sweepSlot) + (sbSlotText(x.liq[x.sweepSlot]) ? ": " + sbSlotText(x.liq[x.sweepSlot]) : "")) : x.sweep ? " · swept " + escapeHtml(x.sweep) : "") + (x.fvgTfs.length ? " · FVG " + escapeHtml(x.fvgTfs.join("/")) : "") + (x.obstacles.length ? " · LTF: " + escapeHtml(x.obstacles.join(", ")) : "") + "</div>" : "") +
             (x.plan ? '<div class="bts-text"><b>Plan:</b> ' + escapeHtml(x.plan) + "</div>" : "") +
-            (x.notes ? '<div class="bts-text"><b>Notes:</b> ' + escapeHtml(x.notes) + "</div>" : "") + "</div>";
+            (x.direction && x.notes ? '<div class="bts-text"><b>Notes:</b> ' + escapeHtml(x.notes) + "</div>" : "") + "</div>";
         }).join("");
         var sR = rowStats(g);
         return '<article class="bts-item"><div class="bts-meta"><strong>' + escapeHtml(x0.date) + "</strong>" +
