@@ -53,7 +53,8 @@
     { id: "acc-ava", name: "AvaTrade", startingDeposit: 1000, adjustment: 0 },
     { id: "acc-kudo", name: "Kudo", startingDeposit: 0, adjustment: 0 }
   ];
-  var BIASES = ["Bullish", "Bearish", "Ranging"];
+  // Weak = the shift isn't confirmed yet: weak bull still counts bearish, weak bear still counts bullish.
+  var BIASES = ["Bullish", "Weak bull", "Bearish", "Weak bear", "Ranging"];
   var BIAS_FRAMES = [["daily", "Daily"], ["h4", "4H"], ["h1", "1H"], ["m15", "15M"]];
   // Risk per single trade by source, % of balance: the default the sizer
   // starts at, and the most it allows.
@@ -356,6 +357,7 @@
       outcome: pickOne(x.outcome, SB_OUTCOMES),
       mfe: num(x.mfe), mae: num(x.mae), beAt: num(x.beAt), exitTime: str(x.exitTime).slice(0, 10),
       mfeOpen: !!x.mfeOpen,                             // still watching how far it runs
+      copiedAt: Number(x.copiedAt) || 0,                // when it was copied into the Trade Log
       beClose: num(x.beClose),                          // closest price it came back to after BE (only logged when it came close)
       grade: pickOne(x.grade, SB_GRADES),
       notes: str(x.notes).slice(0, 10000),
@@ -2541,7 +2543,8 @@
             (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (x.mfe !== null ? " · +" + x.mfe + "p max" : "") +
             (c.beGap !== null && c.beGap <= 5 ? ' · <span class="sb-close">BE close call ' + (c.beGap <= 0 ? "(touched)" : c.beGap.toFixed(1) + "p") + "</span>" : "") : "<em>No trade today</em>";
           var tags = [].concat(x.confluences, x.smt.length ? ["SMT: " + x.smt.join(", ") + (x.smtTf ? " " + x.smtTf : "")] : [], x.confirms, x.grade ? ["Grade " + x.grade] : []);
-          return '<div class="sb-entry ' + sbOutCls(x.outcome) + '" data-id="' + escapeHtml(x.id) + '"><div class="sb-entry-top"><div class="sb-line">' + head + '</div><span class="bts-acts"><button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
+          return '<div class="sb-entry ' + sbOutCls(x.outcome) + '" data-id="' + escapeHtml(x.id) + '"><div class="sb-entry-top"><div class="sb-line">' + head + '</div><span class="bts-acts">' + (x.direction && x.taken === "Taken live" ? '<button type="button" class="ghost small sb-copy" data-act="copy">' + (x.copiedAt ? "Copied ✓ again" : "Copy to Trade Log") + "</button>" : "") +
+            '<button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
             (sbTodo(x).length ? '<div class="sb-todo">To finish: ' + escapeHtml(sbTodo(x).join(", ")) + "</div>" : "") +
             (tags.length ? '<div class="sb-tags">' + tags.map(function(t){ return "<span>" + escapeHtml(t) + "</span>"; }).join("") + "</div>" : "") +
             (x.direction ? '<div class="sb-small">SL ' + (x.sl === null ? "—" : x.sl) + (x.slReason ? " (" + escapeHtml(x.slReason) + ")" : "") + " · TP " + (x.tp === null ? "—" : x.tp) + (x.tpSlot ? " (" + escapeHtml(sbSlotName(x.tpSlot) + (sbSlotText(x.liq[x.tpSlot]) ? ": " + sbSlotText(x.liq[x.tpSlot]) : "")) + ")" : x.tpTarget ? " (" + escapeHtml(x.tpTarget) + ")" : "") +
@@ -2567,6 +2570,12 @@
       var btn = ev.target.closest("button[data-act]"); if(!btn) return;
       var id = btn.closest("[data-id]").dataset.id;
       var x = list().filter(function(y){ return y.id === id; })[0]; if(!x) return;
+      if(btn.dataset.act === "copy"){
+        settings.btSessions = list().map(function(y){ return y.id === id ? normalizeSB(Object.assign({}, y, { copiedAt: Date.now() })) : y; });
+        saveSettings(); renderLog();
+        openTradeFromBacktest(x);
+        return;
+      }
       if(btn.dataset.act === "edit"){
         editing = id; st = normalizeSB(JSON.parse(JSON.stringify(x))); writeInputs(); render(); err("");
         $("sb-save").textContent = "Save changes"; $("sb-cancel").hidden = false;
@@ -3167,6 +3176,8 @@
   }
 
   function resetForm(){
+    pendingTime = "";
+    if(typeof pendingTime !== "undefined") pendingTime = "";
     editingId = null;
     fillSeg(elSource, SOURCES);
     form.reset();
@@ -3211,6 +3222,39 @@
     t.closes.forEach(addCloseRow);
     elLesson.value = t.lesson;
     elNewIdea.checked = !!t.newIdea;
+  }
+
+  // A "Taken live" backtest entry -> a new trade in the Log Trade form, so the
+  // live trade only needs its lots and closes. Nothing is saved until you save it.
+  function tradeFromBacktest(x){
+    var map = { "Bull": "Bullish", "Bear": "Bearish", "Weak bull": "Weak bull", "Weak bear": "Weak bear" };
+    var b = sbBiasAt(x), c = sbCalc(x);
+    var bias = { daily: map[b["1D"]] || "", h4: map[b["4H"]] || "", h1: map[b["1H"]] || "", m15: map[b["15M"]] || "" };
+    var slot = function(k){ return k ? sbSlotName(k) + (sbSlotText(x.liq[k]) ? " (" + sbSlotText(x.liq[k]) + ")" : "") : ""; };
+    var conf = [
+      c.trend,
+      x.confluences.length ? "Confluences: " + x.confluences.join(", ") : "",
+      x.sweepSlot ? "Swept: " + slot(x.sweepSlot) : "",
+      x.smt.length ? "SMT: " + x.smt.join(", ") + (x.smtTf ? " (" + x.smtTf + ")" : "") : "",
+      x.fvgTfs.length ? "HTF FVG: " + x.fvgTfs.join("/") : "",
+      x.confirms.length ? "Confirmation: " + x.confirms.join(", ") : "",
+      x.slReason ? "SL: " + x.slReason : "",
+      x.tp !== null ? "TP " + x.tp + (x.tpSlot ? " — " + (x.tpSlot === "other" ? "other" : slot(x.tpSlot)) : "") : ""
+    ].filter(Boolean).join("\n");
+    var pair = (settings.pairs || []).map(function(p){ return p.pair; }).filter(function(p){ return /XAU/i.test(p); })[0] || "XAUUSD";
+    return normalizeTrade({ date: x.date, time: sbTime(x.time), session: sbSessionOf(x), pair: pair, direction: x.direction, source: "Own Trade",
+      account: validActive() || (settings.accounts && settings.accounts[0] ? settings.accounts[0].id : ""), bias: bias, confirmation: conf,
+      entry: x.entry, stopLoss: x.sl, closes: [], lesson: x.notes || "", grade: x.grade === "C" ? "" : x.grade, rr: c.rr ? Math.round(c.rr * 100) / 100 : null });
+  }
+  var pendingTime = "";
+  function openTradeFromBacktest(x){
+    var t = tradeFromBacktest(x);
+    resetForm();
+    fillFormFromTrade(t);
+    pendingTime = t.time;
+    elFormTitle.textContent = "Log Trade — from backtest " + x.date + (x.time ? " " + x.time : "");
+    showView("new");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function startEdit(id){
@@ -3301,7 +3345,9 @@
     }else{
       draft.id = makeId();
       draft.createdAt = now;
+      if(pendingTime) draft.time = pendingTime;   // entry time carried over from a backtest copy
     }
+    pendingTime = "";
     draft.updatedAt = now;
     // The form's fields on top of the stored trade, so fields the form
     // doesn't show (overDailyLimit, ...) are kept.
@@ -3370,7 +3416,7 @@
   var expandedIds = new Set();
   var TABLE_COLUMNS = 11;
   var BIAS_CHIPS = [["daily", "D"], ["h4", "4H"], ["h1", "1H"], ["m15", "15"]];
-  var BIAS_CLASS = { Bullish: "bull", Bearish: "bear", Ranging: "range" };
+  var BIAS_CLASS = { Bullish: "bull", Bearish: "bear", Ranging: "range", "Weak bull": "bull weak", "Weak bear": "bear weak" };
 
   function biasChips(bias){
     return '<span class="bias-chips">' + BIAS_CHIPS.map(function(c){
