@@ -53,6 +53,7 @@
     <button id="tab-backtest" type="button" data-view="backtest">Backtest</button>
     <button id="tab-dash" type="button" data-view="dash">Dashboard</button>
     <button id="tab-sizing" type="button" data-view="sizing">Position Sizing</button>
+    <button id="tab-review" type="button" data-view="review">Day Review</button>
     <button id="tab-weekly" type="button" data-view="weekly">Weekly Review</button>
     <button id="tab-milestones" type="button" data-view="milestones">Milestones</button>
     <button id="tab-rulebook" type="button" data-view="rulebook">Rulebook</button>
@@ -351,7 +352,7 @@
             <div class="field"><label for="sb-beClose" id="sb-beclose-label">Lowest price after BE (only if it came close)</label><input type="number" step="any" inputmode="decimal" id="sb-beClose"><div class="hint sb-mini" id="sb-beclose-hint"></div></div>
             <div class="field"><label for="sb-exit-time">TP / BE / SL hit at</label><input type="text" id="sb-exit-time" inputmode="numeric" placeholder="10:19"></div>
           </div>
-          <div class="field field-gap"><span class="label">Grade</span><div class="bt-chips" id="sb-grade"></div></div>
+          <div class="field field-gap"><span class="label">Grade</span><div class="bt-chips" id="sb-grade"></div><div class="hint" id="sb-grade-hint"></div></div>
           <div class="field field-gap"><label for="sb-notes">Notes / lesson</label><textarea id="sb-notes" rows="2"></textarea></div>
           <div class="sb-todo field-gap" id="sb-todo-now"></div>
         </fieldset>
@@ -1091,6 +1092,47 @@
     </div>
   </section>
 
+
+  <!-- ============ DAY REVIEW VIEW ============ -->
+  <section id="view-review" class="view hidden">
+    <div class="panel" id="rv-day-panel">
+      <div class="week-bar">
+        <button type="button" class="ghost small" id="rv-prev" aria-label="Previous trading day">&lsaquo;</button>
+        <div class="week-range" id="rv-date-label"></div>
+        <button type="button" class="ghost small" id="rv-next" aria-label="Next trading day">&rsaquo;</button>
+        <div class="week-export">
+          <input type="date" id="rv-date" aria-label="Pick a day">
+          <button type="button" class="ghost small" id="rv-today">Today</button>
+        </div>
+      </div>
+      <div id="rv-day"></div>
+    </div>
+
+    <div class="panel">
+      <div class="rv-rules-head"><h2 class="form-title">Rules today</h2><div id="rv-score"></div></div>
+      <div class="hint">Mark each rule Kept, Broke or N/A. Auto-checked rules are worked out from your Trade Log (and graded against the rubric) — confirm them or change them. Every tap saves.</div>
+      <div id="rv-rules"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="rv-rest-kept">Mark the rest kept</button><button type="button" class="ghost small" id="rv-edit-rules">Edit rules</button></div>
+      <div class="field field-gap"><label for="rv-other">Other slip-ups (not a rule yet)</label><textarea id="rv-other" rows="2" placeholder="Anything that went wrong that no rule covers. If it keeps coming back, make it a rule."></textarea></div>
+      <div class="field field-gap"><label for="rv-well">What I did well</label><textarea id="rv-well" rows="2" placeholder="e.g. Skipped 14:03 when there was no retest"></textarea></div>
+      <div class="field field-gap"><label for="rv-focus">Focus for tomorrow</label><input type="text" id="rv-focus" placeholder="One thing — it shows on your pre-session checklist"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small danger" id="rv-clear" hidden>Clear this review</button></div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">Progress</h2>
+      <div class="stats-grid" id="rv-tiles"></div>
+      <div class="rv-two">
+        <div id="rv-weeks"></div>
+        <div id="rv-most"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">Days</h2>
+      <div class="rv-list" id="rv-list"></div>
+    </div>
+  </section>
 
   <!-- ============ WEEKLY REVIEW VIEW ============ -->
   <section id="view-weekly" class="view hidden">

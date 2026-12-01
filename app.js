@@ -31,6 +31,31 @@
     var h = londonHour(d || new Date());
     return h < 7 ? "Asia" : h < 13 ? "London" : "New York";
   }
+  // The three opens we trade, on this device's clock (SAST): Asia 20:00,
+  // London 02:00 and NYSE 09:30 New York time — 03:00 / 09:00 / 16:30 in our
+  // winter, an hour earlier while the US is on summer time.
+  function nyHour(d){
+    try{ return parseInt(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23" }).format(d), 10); }
+    catch(e){ return (d.getUTCHours() + 19) % 24; }
+  }
+  function opensOn(date){
+    var d = new Date(date + "T12:00:00");
+    if(isNaN(d)) d = new Date();
+    var ahead = (d.getHours() - nyHour(d) + 24) % 24;
+    return [["Asia open", 20 * 60], ["London open", 2 * 60], ["NYSE open", 9 * 60 + 30]].map(function(o){
+      return { name: o[0], min: (o[1] + ahead * 60) % 1440 };
+    });
+  }
+  // An entry at `time` that is 1–`within` minutes before an open → { name, gap }.
+  function openSoonAfter(date, time, within){
+    if(!date || !/^\d{2}:\d{2}$/.test(time || "")) return null;
+    var m = +time.slice(0, 2) * 60 + +time.slice(3), hit = null;
+    opensOn(date).forEach(function(o){
+      var gap = (o.min - m + 1440) % 1440;
+      if(gap > 0 && gap <= (within || 15)) hit = { name: o.name, gap: gap };
+    });
+    return hit;
+  }
   function sessionCutoffsText(){
     var now = new Date();
     var off = (londonHour(now) - now.getHours() + 24) % 24;   // hours London is behind local time
@@ -226,7 +251,9 @@
       backtests: [],                      // practice trades (Backtest tab)
       btStories: [],                      // quick replay stories (Backtest tab): date + what I saw
       btSessions: [],                     // session backtests: bias, pools, story and the trade (Backtest tab)
-      preCheck: null                      // pre-session checklist (Backtest tab); null = the default below
+      preCheck: null,                     // pre-session checklist (Backtest tab); null = the default below
+      reviewRules: null,                  // end-of-day review rules (Day Review tab); null = REVIEW_RULES_DEFAULT
+      dayReviews: []                      // one end-of-day review per trading day
     };
   }
 
@@ -251,7 +278,7 @@
   }
 
   var SETTINGS_KEYS = ["startingDeposit", "depositsWithdrawals", "riskOwnPremium", "riskGrindInst", "defaultStop", "maxDrawdown",
-    "splitStopsPremium", "splitStopsGrind", "pairs", "cashFlows", "sizing", "accounts", "psychology", "psychReadAt", "backtests", "btStories", "btSessions", "preCheck"];
+    "splitStopsPremium", "splitStopsGrind", "pairs", "cashFlows", "sizing", "accounts", "psychology", "psychReadAt", "backtests", "btStories", "btSessions", "preCheck", "reviewRules", "dayReviews"];
 
   // ---- quick replay stories ----
   // The fast way to backtest: pick the date, write what you saw. Structure
@@ -284,6 +311,90 @@
     if(!p || !Array.isArray(p.steps)) return null;
     var steps = p.steps.map(function(x){ return { t: str(x && x.t).slice(0, 120), d: str(x && x.d).slice(0, 2000) }; }).filter(function(x){ return x.t || x.d; }).slice(0, 20);
     return steps.length ? { intro: str(p.intro).slice(0, 2000), steps: steps } : null;
+  }
+
+  // ---- end-of-day review ----
+  // One review per trading day: every rule marked Kept / Broke / N/A with a
+  // note on each slip, plus what went well and tomorrow's focus. Rules with an
+  // "auto" check are worked out from the Trade Log and only need confirming.
+  var REVIEW_WHEN = { always: "Every day", any: "Days I traded", own: "Own trades", aaron: "Aaron trades", signals: "Thomas / Lina / Premium" };
+  var REVIEW_RULES_DEFAULT = [
+    { id: "aaron-close", t: "Aaron: 'position closed' → I close everything, even in the red", when: "aaron", auto: "" },
+    { id: "aaron-be", t: "Aaron: BE called → my SL to his entry (close if price is already past it)", when: "aaron", auto: "" },
+    { id: "aaron-reentry", t: "Aaron: a re-entry is a new trade — only if I can get in near his entry", when: "aaron", auto: "" },
+    { id: "signals-zone", t: "Thomas / Lina / Premium: only entered in their zone — no zone, no trade", when: "signals", auto: "" },
+    { id: "risk", t: "Every trade sized to its planned risk (Position Sizing)", when: "any", auto: "risk" },
+    { id: "grade", t: "Own trades: only A+ / A go live — B goes in the backtest", when: "own", auto: "grade" },
+    { id: "two-losses", t: "2 own losses = done with own trades for the day", when: "own", auto: "twoLoss" },
+    { id: "open-news", t: "No own entry in the 15 min before an open (Asia / London / NYSE) or red-folder news", when: "own", auto: "open" },
+    { id: "precheck", t: "Pre-session checklist done 20 min before I traded", when: "any", auto: "" },
+    { id: "fomo", t: "No FOMO or revenge entries — a missed move is missed", when: "any", auto: "" },
+    { id: "logged", t: "Every trade logged in full (SL on all; time and grade on own trades)", when: "any", auto: "logged" }
+  ];
+  var REVIEW_AUTOS = ["risk", "grade", "twoLoss", "open", "logged"];
+  var REVIEW_STATES = ["kept", "broke", "na"];
+  function normalizeReviewRules(v){
+    if(!Array.isArray(v)) return null;
+    var seen = {};
+    var out = v.map(function(r){
+      r = r || {};
+      return { id: str(r.id) || makeId(), t: str(r.t).trim().slice(0, 200), when: REVIEW_WHEN[r.when] ? r.when : "always",
+        auto: REVIEW_AUTOS.indexOf(r.auto) === -1 ? "" : r.auto };
+    }).filter(function(r){ if(!r.t || seen[r.id]) return false; seen[r.id] = 1; return true; }).slice(0, 40);
+    return out.length ? out : null;
+  }
+  function normalizeDayReview(x){
+    x = x || {};
+    return {
+      date: /^\d{4}-\d{2}-\d{2}$/.test(str(x.date)) ? str(x.date) : "",
+      items: (Array.isArray(x.items) ? x.items : []).map(function(it){
+        it = it || {};
+        return { id: str(it.id), t: str(it.t).slice(0, 200), s: REVIEW_STATES.indexOf(it.s) === -1 ? "" : it.s, note: str(it.note).slice(0, 2000) };
+      }).filter(function(it){ return it.id; }),
+      other: str(x.other).slice(0, 4000),
+      well: str(x.well).slice(0, 4000),
+      focus: str(x.focus).slice(0, 2000),
+      createdAt: Number(x.createdAt) || Date.now(),
+      updatedAt: Number(x.updatedAt) || Number(x.createdAt) || Date.now()
+    };
+  }
+  function normalizeDayReviews(v){
+    var byDate = {};
+    (Array.isArray(v) ? v : []).map(normalizeDayReview).forEach(function(r){
+      if(r.date && (!byDate[r.date] || byDate[r.date].updatedAt < r.updatedAt)) byDate[r.date] = r;
+    });
+    return Object.keys(byDate).sort().map(function(k){ return byDate[k]; });
+  }
+
+  // ---- setup grade rubric (1 Dec 2026) ----
+  // Basics: trade FROM a POI — a major pool swept or a fresh HTF FVG. Without one: C.
+  // A+ = pool swept + SMT + HTF FVG, with a clear bias (not a tie), not in the
+  //      15 min before an open or news.
+  // A  = pool swept + SMT or HTF FVG, with the bias; or the full A+ set but
+  //      counter-trend / tied bias / just before an open.
+  // B  = anything else from a POI (one confluence, no sweep…). B and C stay in the backtest.
+  function rubricGrade(f){
+    if(!f.sweep && !f.fvg) return { grade: "C", miss: ["no pool swept and no HTF FVG"] };
+    var miss = [];
+    if(!f.sweep) miss.push("no liquidity swept");
+    if(!f.smt) miss.push("no SMT");
+    if(!f.fvg) miss.push("no HTF FVG");
+    var withBias = f.trend === "With trend" && !f.tied;
+    if(!withBias) miss.push(f.tied ? "tied bias" : f.trend === "Counter trend" ? "counter-trend" : "no bias read");
+    if(f.nearOpen) miss.push("just before the " + f.nearOpen);
+    var full = f.sweep && f.smt && f.fvg;
+    if(full && withBias && !f.nearOpen) return { grade: "A+", miss: [] };
+    if(full || (f.sweep && (f.smt || f.fvg) && withBias)) return { grade: "A", miss: miss };
+    return { grade: "B", miss: miss };
+  }
+  // From a Trade Log trade: only when its confirmation has the structured
+  // lines a backtest copy writes (Confluences:, Swept:, SMT:, With/Counter trend).
+  function rubricFromTrade(t){
+    var c = str(t && t.confirmation);
+    if(!/Confluences:|With trend|Counter trend|Swept:|SMT:|HTF FVG:/.test(c)) return null;
+    var near = openSoonAfter(t.date, sbTime(t.time), 15);
+    return rubricGrade({ sweep: /Liquidity sweep|Swept:/.test(c), smt: /\bSMT\b/.test(c), fvg: /HTF FVG/.test(c),
+      trend: /With trend/.test(c) ? "With trend" : /Counter trend/.test(c) ? "Counter trend" : "", tied: /tied bias/i.test(c), nearOpen: near ? near.name : "" });
   }
 
   // ---- session backtests ----
@@ -444,7 +555,7 @@
     var slP = (x.entry !== null && x.sl !== null) ? (x.entry - x.sl) * sgn / pip : null;
     var tpP = (x.entry !== null && x.tp !== null) ? (x.tp - x.entry) * sgn / pip : null;
     var rr = (slP > 0 && tpP > 0) ? tpP / slP : null;
-    var call = sbBiasCall(sbBiasAt(x));
+    var bx = sbBias(sbBiasAt(x)), call = bx.call;
     var trend = !x.direction ? "No trade" : !call ? "No bias" : ((call === "Buys") === (x.direction === "Buy") ? "With trend" : "Counter trend");
     // R: TP = planned R:R, SL = -1, BE = 0; manual closes and open trades aren't counted.
     var r = x.outcome === "TP hit" ? rr : x.outcome === "SL hit" ? -1 : x.outcome === "BE" ? 0 : null;
@@ -453,7 +564,17 @@
     // How many pips the pullback after BE stayed away from the entry (BE line).
     // Positive = it held; 0 or less = the chart itself touched BE.
     var beGap = (x.beClose !== null && x.entry !== null) ? (x.beClose - x.entry) * sgn / pip : null;
-    return { slPips: slP, tpPips: tpP, rr: rr, call: call, trend: trend, r: r, mfeR: mfeR, bePrice: bePrice, beGap: beGap };
+    return { slPips: slP, tpPips: tpP, rr: rr, call: call, mixed: !!(x.direction && bx.mixed), trend: trend, r: r, mfeR: mfeR, bePrice: bePrice, beGap: beGap };
+  }
+
+  // Rubric grade for a day-backtest entry, from its chips.
+  function rubricFromSB(x){
+    if(!x || !x.direction) return null;
+    var has = function(k){ return x.confluences.indexOf(k) !== -1; };
+    var c = sbCalc(x), near = openSoonAfter(x.date, sbTime(x.time), 15);
+    return rubricGrade({ sweep: has("Liquidity sweep") || !!x.sweepSlot, smt: has("SMT") || x.smt.length > 0,
+      fvg: has("HTF FVG above/below") || has("Inside HTF FVG") || x.fvgTfs.length > 0,
+      trend: c.trend, tied: c.mixed, nearOpen: near ? near.name : "" });
   }
 
   // ---- backtests ----
@@ -668,6 +789,8 @@
     d.btStories = Array.isArray(s.btStories) ? s.btStories.map(normalizeStory).filter(function(x){ return x.story; }) : [];
     d.btSessions = Array.isArray(s.btSessions) ? sbMergeDays(s.btSessions.map(normalizeSB)) : [];
     d.preCheck = normalizePreCheck(s.preCheck);
+    d.reviewRules = normalizeReviewRules(s.reviewRules);
+    d.dayReviews = normalizeDayReviews(s.dayReviews);
     var book = normalizeBook(s.psychology);
     if(book) d.psychology = book;
     d.psychReadAt = /^\d{4}-\d{2}-\d{2}$/.test(str(s.psychReadAt)) ? str(s.psychReadAt) : "";
@@ -692,7 +815,7 @@
   // render and never stored.
   var TRADE_KEYS = ["id", "createdAt", "updatedAt", "date", "session", "pair", "direction", "source", "account", "bias",
     "confirmation", "entry", "stopLoss", "closes", "lesson", "newIdea", "grade", "rr", "time"];
-  var GRADES = ["A+", "A", "B"];
+  var GRADES = ["A+", "A", "B", "C"];
   var STATUSES = ["Open", "Closed"];
 
   function normalizeTrade(t){
@@ -1766,6 +1889,7 @@
     });
     if(renderers[name]) renderers[name]();
     if(btBadgeHook) btBadgeHook();
+    if(rvBadgeHook) rvBadgeHook();
   }
   tabButtons.forEach(function(btn){
     btn.addEventListener("click", function(){ showView(btn.dataset.view); });
@@ -2174,7 +2298,9 @@
         $("pc-steps").value = d.steps.map(function(x){ return x.t + "\n" + x.d; }).join("\n\n");
         return;
       }
-      $("pc-body").innerHTML = (d.intro ? '<p class="pc-intro">' + escapeHtml(d.intro) + "</p>" : "") +
+      var fr = (settings.dayReviews || []).filter(function(r){ return r.focus.trim() && r.date <= todayStr(); }).sort(function(a, b){ return a.date < b.date ? 1 : -1; })[0];
+      $("pc-body").innerHTML = (fr ? '<p class="pc-focus"><strong>Focus from your ' + (fr.date === todayStr() ? "review today" : "last review (" + escapeHtml(fr.date) + ")") + ":</strong> " + escapeHtml(fr.focus.trim()) + "</p>" : "") +
+        (d.intro ? '<p class="pc-intro">' + escapeHtml(d.intro) + "</p>" : "") +
         '<ol class="pc-list">' + d.steps.map(function(x, i){
           var done = on.indexOf(i) !== -1;
           return '<li class="' + (done ? "done" : "") + '"><label><input type="checkbox" data-i="' + i + '"' + (done ? " checked" : "") + '><span><strong>' + escapeHtml(x.t) + "</strong>" +
@@ -2277,6 +2403,9 @@
       $("sb-tpt").innerHTML = chips("tpSlot", SB_SLOT_KEYS.concat(["other"]), st.tpSlot, { label: slotLabel });
       $("sb-outcome").innerHTML = chips("outcome", SB_OUTCOMES, st.outcome, { cls: sbOutCls });
       $("sb-grade").innerHTML = chips("grade", SB_GRADES, st.grade);
+      var rub = rubricFromSB(st);
+      $("sb-grade-hint").innerHTML = rub ? "Rubric says <strong>" + rub.grade + "</strong>" + (rub.miss.length ? " — " + escapeHtml(rub.miss.join(", ")) : " — everything lines up") +
+        (st.grade && st.grade !== rub.grade ? ". You picked " + escapeHtml(st.grade) + "." : "") : "";
       $("sb-mfe-open").innerHTML = chips("mfeOpen", ["Still running"], st.mfeOpen ? "Still running" : "");
       $("sb-be-hint").textContent = c.bePrice !== null ? "= SL to BE when price reached " + c.bePrice.toFixed(2) : "Pips in profit from your entry";
       $("sb-beclose-label").textContent = st.direction === "Sell" ? "Highest price after BE (only if it came close)" : "Lowest price after BE (only if it came close)";
@@ -3282,7 +3411,7 @@
     var bias = { daily: map[b["1D"]] || "", h4: map[b["4H"]] || "", h1: map[b["1H"]] || "", m15: map[b["15M"]] || "" };
     var slot = function(k){ return k ? sbSlotName(k) + (sbSlotText(x.liq[k]) ? " (" + sbSlotText(x.liq[k]) + ")" : "") : ""; };
     var conf = [
-      c.trend,
+      c.trend + (c.mixed && c.trend !== "No bias" ? " (tied bias)" : ""),
       x.confluences.length ? "Confluences: " + x.confluences.join(", ") : "",
       x.sweepSlot ? "Swept: " + slot(x.sweepSlot) : "",
       x.smt.length ? "SMT: " + x.smt.join(", ") + (x.smtTf ? " (" + x.smtTf + ")" : "") : "",
@@ -3294,7 +3423,7 @@
     var pair = (settings.pairs || []).map(function(p){ return p.pair; }).filter(function(p){ return /XAU/i.test(p); })[0] || "XAUUSD";
     return normalizeTrade({ date: x.date, time: sbTime(x.time), session: sbSessionOf(x), pair: pair, direction: x.direction, source: "Own Trade",
       account: validActive() || (settings.accounts && settings.accounts[0] ? settings.accounts[0].id : ""), bias: bias, confirmation: conf,
-      entry: x.entry, stopLoss: x.sl, closes: [], lesson: x.notes || "", grade: x.grade === "C" ? "" : x.grade, rr: c.rr ? Math.round(c.rr * 100) / 100 : null });
+      entry: x.entry, stopLoss: x.sl, closes: [], lesson: x.notes || "", grade: x.grade, rr: c.rr ? Math.round(c.rr * 100) / 100 : null });
   }
   var pendingTime = "";
   function openTradeFromBacktest(x){
@@ -4681,6 +4810,13 @@
     return getWeekRange(d);
   }
 
+  // Rules broken in the week's day reviews (Day Review tab).
+  function weekRulesCard(range){
+    var revs = (settings.dayReviews || []).filter(function(r){ return r.date >= range.start && r.date <= range.end; });
+    if(!revs.length) return "";
+    var n = sum(revs.map(function(r){ return r.items.filter(function(it){ return it.s === "broke"; }).length; }));
+    return statCard("wkRules", "Rules broken", '<span class="' + (n ? "neg" : "pos") + '">' + n + "</span>", revs.length + " day" + (revs.length === 1 ? "" : "s") + " reviewed");
+  }
   function renderWeekly(){
     var range = shownWeekRange();
     var w = weeklyStats(deriveView(), range);
@@ -4693,11 +4829,392 @@
       statCard("wkTrades", "Trades", String(w.trades)) +
       statCard("wkIdeas", "Ideas", String(w.ideas)) +
       statCard("wkNet", "Net P/L", w.closed ? fmtMoney(w.net) : "—") +
-      statCard("wkWinRate", WEEK_WIN_RATE_LABEL, fmtPct(w.winRate));
+      statCard("wkWinRate", WEEK_WIN_RATE_LABEL, fmtPct(w.winRate)) +
+      weekRulesCard(range);
 
     document.getElementById("weekly-empty").hidden = w.logged !== 0;
   }
   renderers.weekly = renderWeekly;
+
+  // ---------- end-of-day review (Day Review tab) ----------
+  // Pick a day: its trades (every account) with what the auto checks found,
+  // then each rule Kept / Broke / N/A. Every tap saves straight away, so a
+  // review can't be lost; the tab badge counts trading days not reviewed yet.
+  var rvBadgeHook = null;
+  (function(){
+    function $(id){ return document.getElementById(id); }
+    var view = $("view-review"); if(!view) return;
+    var curDate = todayStr(), editingRules = false, rulesDraft = null, clearArmed = false, cache = null;
+
+    function rules(){ return settings.reviewRules || REVIEW_RULES_DEFAULT; }
+    function reviews(){ return settings.dayReviews || (settings.dayReviews = []); }
+    function reviewFor(date){ return reviews().filter(function(r){ return r.date === date; })[0] || null; }
+    function dayLabel(date){
+      var d = parseLocalDate(date);
+      return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()] + " " + d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear();
+    }
+    function shiftDate(date, n){ var d = parseLocalDate(date); d.setDate(d.getDate() + n); return fmtDateLocal(d); }
+
+    // Trades of every account, by date: rows and ideas (with their legs).
+    function index(){
+      if(cache) return cache;
+      var byDate = {};
+      function day(k){ return byDate[k] || (byDate[k] = { rows: [], ideas: [] }); }
+      (settings.accounts || []).forEach(function(a){
+        var dv = deriveAccount(a.id);
+        dv.rows.forEach(function(r){ day(r.trade.date).rows.push(r); });
+        dv.ideas.forEach(function(i){
+          day(i.date).ideas.push({ idea: i, legs: i.tradeIds.map(function(id){ return dv.byId[id]; }).filter(Boolean) });
+        });
+      });
+      return (cache = byDate);
+    }
+    function tradingDays(){ return Object.keys(index()).filter(function(k){ return index()[k].rows.length; }).sort(); }
+    function dayPL(date){
+      var d = index()[date]; if(!d) return null;
+      var c = d.rows.filter(function(r){ return r.calc.pl !== null; });
+      return c.length ? round2(sum(c.map(function(r){ return r.calc.pl; }))) : null;
+    }
+
+    function ideaInfo(x){
+      var legs = x.legs, t0 = legs[0].trade;
+      var times = legs.map(function(r){ return sbTime(r.trade.time); }).filter(Boolean).sort();
+      var closed = legs.filter(function(r){ return r.calc.pl !== null; });
+      var open = legs.some(function(r){ return r.calc.isOpen; });
+      var grade = ""; legs.forEach(function(r){ if(!grade && r.trade.grade) grade = r.trade.grade; });
+      var rub = null; legs.some(function(r){ return !!(rub = rubricFromTrade(r.trade)); });
+      return { source: x.idea.source, dir: t0.direction, time: times[0] || "", legs: legs, pl: closed.length ? round2(sum(closed.map(function(r){ return r.calc.pl; }))) : null,
+        res: open ? "Open" : ideaResult(x.idea), grade: grade, rubric: rub, idea: x.idea };
+    }
+    function ideaName(f){ return (f.time ? f.time + " " : "") + f.source + " " + f.dir; }
+    function mins(t){ return +t.slice(0, 2) * 60 + +t.slice(3); }
+
+    // What the Trade Log says about the day's rules.
+    function evaluate(date){
+      var d = index()[date] || { rows: [], ideas: [] };
+      var ideas = d.ideas.map(ideaInfo);
+      var src = {}; d.rows.forEach(function(r){ src[r.trade.source] = 1; });
+      var has = { always: true, any: d.rows.length > 0, own: !!src["Own Trade"], aaron: !!src["Aaron"], signals: !!(src["Thomas"] || src["Lina"] || src["Premium"]) };
+      var flags = {};
+      function flag(i, why){ (flags[i] = flags[i] || []).push(why); }
+      var own = ideas.map(function(f, i){ return { f: f, i: i }; }).filter(function(o){ return o.f.source === "Own Trade"; });
+      var seq = own.slice();
+      if(seq.every(function(o){ return o.f.time; })) seq.sort(function(a, b){ return mins(a.f.time) - mins(b.f.time); });
+      var A = { risk: [], grade: [], twoLoss: [], open: [], logged: [] };
+
+      ideas.forEach(function(f, i){
+        var pct = riskPctForSource(f.source, settings);
+        if(pct){
+          var risk = 0, n = 0;
+          f.legs.forEach(function(r){ if(r.calc.stopDistance && r.calc.lots){ risk += r.calc.lots * r.calc.stopDistance * r.calc.spec.usdPerPip; n++; } });
+          var plan = f.idea.balanceBefore * pct / 100;
+          if(n && plan > 0 && risk > plan * 1.25 + 0.5){
+            A.risk.push(ideaName(f) + ": risked " + fmtUsd(round2(risk)) + " vs the plan's " + fmtUsd(round2(plan)) + " (" + pct + "%)");
+            flag(i, "over risk");
+          }
+        }
+        var miss = [];
+        if(f.legs.some(function(r){ return num(r.trade.stopLoss) === null; })) miss.push("SL");
+        if(f.source === "Own Trade"){ if(!f.time) miss.push("time"); if(!f.grade) miss.push("grade"); }
+        if(miss.length){ A.logged.push(ideaName(f) + ": no " + miss.join(", ")); flag(i, "no " + miss.join("/")); }
+      });
+      own.forEach(function(o){
+        var f = o.f;
+        if(f.grade === "B" || f.grade === "C"){ A.grade.push(ideaName(f) + " was graded " + f.grade); flag(o.i, "grade " + f.grade); }
+        else if(f.rubric && (f.rubric.grade === "B" || f.rubric.grade === "C")){
+          A.grade.push(ideaName(f) + " logged " + (f.grade || "ungraded") + ", the rubric says " + f.rubric.grade + " (" + f.rubric.miss.join(", ") + ")");
+          flag(o.i, "rubric " + f.rubric.grade);
+        }
+        var near = openSoonAfter(date, f.time, 15);
+        if(near){ A.open.push(ideaName(f) + " — " + near.gap + " min before the " + near.name); flag(o.i, near.gap + " min before " + near.name.replace(" open", "")); }
+      });
+      var losses = 0;
+      seq.forEach(function(o){
+        if(losses >= 2){ A.twoLoss.push(ideaName(o.f) + " was taken after " + losses + " own losses"); flag(o.i, "after 2 losses"); }
+        if(o.f.res === "L") losses++;
+      });
+
+      // Things the log can't decide but worth a second look.
+      var H = {};
+      function hint(id, s){ (H[id] = H[id] || []).push(s); }
+      var aaron = ideas.filter(function(f){ return f.source === "Aaron"; });
+      aaron.forEach(function(f){ if(f.idea.hitSL) hint("aaron-close", ideaName(f) + " hit its full SL (" + fmtUsd(f.pl) + ") — did Aaron close or call BE before that?"); });
+      if(aaron.length >= 3) hint("aaron-reentry", aaron.length + " Aaron ideas today — were the re-entries near his price?");
+      for(var k = 1; k < seq.length; k++){
+        var a = seq[k - 1].f, b = seq[k].f;
+        if(a.time && b.time && a.dir !== b.dir && mins(b.time) - mins(a.time) <= 60) hint("fomo", "Flipped " + a.dir + " → " + b.dir + " within the hour (" + a.time + " → " + b.time + ")");
+      }
+      if(own.length >= 3) hint("fomo", own.length + " own trades today");
+
+      var res = {};
+      rules().forEach(function(r){
+        var applies = !!has[r.when], finds = r.auto ? A[r.auto] : [];
+        res[r.id] = { applies: applies, auto: r.auto && applies ? (finds.length ? "broke" : "kept") : "", why: finds, hint: H[r.id] || [] };
+      });
+      return { ideas: ideas, flags: flags, res: res, any: d.rows.length > 0 };
+    }
+
+    // Rule rows to show for a day: the current rules, then any rule the saved
+    // review has that was removed since.
+    function ruleRows(rv){
+      var list = rules().map(function(r){ return { id: r.id, t: r.t, auto: r.auto }; });
+      if(rv) rv.items.forEach(function(it){ if(!list.some(function(r){ return r.id === it.id; })) list.push({ id: it.id, t: it.t, auto: "", gone: true }); });
+      return list;
+    }
+    function stateOf(rv, ev, id){
+      var it = rv && rv.items.filter(function(x){ return x.id === id; })[0];
+      if(it) return it;
+      var r = ev.res[id];
+      return { id: id, s: !r ? "" : !r.applies ? "na" : r.auto, note: "" };
+    }
+    function counts(rv, ev){
+      var c = { kept: 0, broke: 0, na: 0, open: 0 };
+      ruleRows(rv).forEach(function(r){ var s = stateOf(rv, ev, r.id).s; c[s || "open"]++; });
+      return c;
+    }
+    // Saves the day's review, creating it (with every suggestion filled in) on the first change.
+    function ensure(date){
+      var rv = reviewFor(date);
+      if(rv) return rv;
+      var ev = evaluate(date);
+      rv = normalizeDayReview({ date: date, items: ruleRows(null).map(function(r){ var s = stateOf(null, ev, r.id); return { id: r.id, t: r.t, s: s.s, note: "" }; }) });
+      reviews().push(rv);
+      settings.dayReviews = normalizeDayReviews(reviews());
+      return reviewFor(date);
+    }
+    function touch(rv){ rv.updatedAt = Date.now(); saveSettings(); updateBadge(); }
+
+    var OUT = { W: ["o-tp", "Win"], L: ["o-sl", "Loss"], BE: ["o-be", "BE"], Open: ["o-open", "Open"] };
+    function renderDay(ev){
+      var pl = dayPL(curDate), srcCount = {};
+      ev.ideas.forEach(function(f){ srcCount[f.source] = (srcCount[f.source] || 0) + 1; });
+      var head = Object.keys(srcCount).map(function(k){ return srcCount[k] + " " + k + (srcCount[k] === 1 ? " idea" : " ideas"); }).join(" · ");
+      $("rv-day").innerHTML = !ev.any ? '<p class="hint">No trades logged on this day. You can still review it (a no-trade day can break or keep rules too).</p>' :
+        '<div class="rv-sum">' + escapeHtml(head) + ' · Day P/L ' + fmtMoney(pl) + "</div>" +
+        '<div class="rv-ideas">' + ev.ideas.map(function(f, i){
+          var o = OUT[f.res] || OUT.Open, fl = ev.flags[i] || [];
+          return '<div class="rv-idea' + (fl.length ? " flagged" : "") + '">' +
+            '<span class="rv-time">' + escapeHtml(f.time || "--:--") + "</span>" +
+            '<span class="rv-src">' + escapeHtml(f.source) + " " + escapeHtml(f.dir) + (f.legs.length > 1 ? ' <span class="hint">×' + f.legs.length + "</span>" : "") + "</span>" +
+            '<span class="sb-out ' + o[0] + '">' + o[1] + "</span>" +
+            '<span class="rv-pl">' + fmtMoney(f.pl) + "</span>" +
+            (f.source === "Own Trade" ? '<span class="rv-grade">' + escapeHtml(f.grade || "no grade") + (f.rubric && f.rubric.grade !== f.grade ? ' <span class="hint">rubric ' + f.rubric.grade + "</span>" : "") + "</span>" : "") +
+            '<button type="button" class="ghost small" data-edit="' + escapeHtml(f.legs[0].trade.id) + '">Open</button>' +
+            (fl.length ? '<span class="rv-flags">⚠ ' + escapeHtml(fl.join(" · ")) + "</span>" : "") +
+          "</div>";
+        }).join("") + "</div>";
+    }
+
+    function renderRules(ev){
+      if(editingRules) return renderEditor();
+      var rv = reviewFor(curDate), c = counts(rv, ev);
+      $("rv-score").innerHTML = (c.broke ? '<span class="rv-pill bad">' + c.broke + " broken</span>" : '<span class="rv-pill ok">No rule broken</span>') +
+        (c.open ? ' <span class="rv-pill todo">' + c.open + " to answer</span>" : "") + ' <span class="hint">' + (rv ? "Saved" : "Not started — tap anything to save") + "</span>";
+      $("rv-rules").innerHTML = ruleRows(rv).map(function(r){
+        var st = stateOf(rv, ev, r.id), info = ev.res[r.id] || { applies: true, auto: "", why: [], hint: [] };
+        var auto = "";
+        if(r.auto && info.applies){
+          auto = info.why.length ? '<div class="rv-auto bad">Auto check: ' + info.why.map(escapeHtml).join("<br>") + "</div>" :
+            '<div class="rv-auto ok">Auto check: nothing found' + (r.id === "open-news" ? " near an open — news is yours to check" : "") + "</div>";
+          if(rv && st.s === "kept" && info.auto === "broke") auto += '<div class="rv-auto bad">You marked it kept, but the auto check now finds a break.</div>';
+        }
+        var hints = (info.hint || []).map(function(h){ return '<div class="rv-hint">Check: ' + escapeHtml(h) + "</div>"; }).join("");
+        return '<div class="rv-rule s-' + (st.s || "open") + '" data-id="' + escapeHtml(r.id) + '">' +
+          '<div class="rv-rule-top"><div class="rv-t">' + escapeHtml(r.t) + (r.auto ? ' <span class="rv-tag">auto</span>' : "") + (r.gone ? ' <span class="rv-tag">removed rule</span>' : "") +
+            (!info.applies && !rv ? ' <span class="hint">· didn\'t apply today</span>' : "") + "</div>" +
+          '<div class="bt-chips rv-states">' + [["kept", "Kept"], ["broke", "Broke"], ["na", "N/A"]].map(function(x){
+            return '<button type="button" class="bt-chip rv-st rv-' + x[0] + (st.s === x[0] ? " on" : "") + '" aria-pressed="' + (st.s === x[0]) + '" data-s="' + x[0] + '">' + x[1] + "</button>";
+          }).join("") + "</div></div>" + auto + hints +
+          (st.s === "broke" ? '<input type="text" class="rv-note" placeholder="What happened, and what I\'ll do next time" value="' + escapeHtml(st.note || "") + '">' : "") +
+        "</div>";
+      }).join("");
+      ["other", "well", "focus"].forEach(function(k){ var el = $("rv-" + k); if(document.activeElement !== el) el.value = rv ? rv[k] : ""; });
+      $("rv-clear").hidden = !rv;
+      $("rv-clear").textContent = clearArmed ? "Tap again to clear this review" : "Clear this review";
+    }
+
+    function renderEditor(){
+      $("rv-score").innerHTML = '<span class="hint">Editing rules — past reviews keep what they were marked.</span>';
+      $("rv-rules").innerHTML = rulesDraft.map(function(r, i){
+        return '<div class="rv-edit-row" data-i="' + i + '"><input type="text" class="rv-ed-t" value="' + escapeHtml(r.t) + '" placeholder="The rule">' +
+          '<select class="rv-ed-w">' + Object.keys(REVIEW_WHEN).map(function(k){ return '<option value="' + k + '"' + (r.when === k ? " selected" : "") + ">" + escapeHtml(REVIEW_WHEN[k]) + "</option>"; }).join("") + "</select>" +
+          (r.auto ? '<span class="rv-tag">auto</span>' : "") +
+          '<button type="button" class="ghost small" data-ed="up" aria-label="Move up">↑</button><button type="button" class="ghost small danger" data-ed="del" aria-label="Remove">✕</button></div>';
+      }).join("") +
+        '<div class="form-actions field-gap"><button type="button" class="ghost small" data-ed="add">+ Add rule</button><button type="button" class="ghost small" data-ed="default">Back to the default rules</button></div>' +
+        '<div class="form-actions field-gap"><button type="button" class="primary" data-ed="save">Save rules</button><button type="button" class="ghost" data-ed="cancel">Cancel</button></div>';
+    }
+
+    function renderProgress(){
+      var revs = reviews().slice().sort(function(a, b){ return a.date < b.date ? -1 : 1; });
+      var broke = function(rv){ return rv.items.filter(function(it){ return it.s === "broke"; }).length; };
+      var today = todayStr(), days = tradingDays(), from30 = shiftDate(today, -30);
+      var recent = days.filter(function(d){ return d >= from30 && d < today; });
+      var unrev = recent.filter(function(d){ return !reviewFor(d); });
+      var last30 = revs.filter(function(r){ return r.date >= from30; });
+      var clean = last30.filter(function(r){ return !broke(r); }).length;
+      var streak = 0;
+      for(var i = revs.length - 1; i >= 0 && !broke(revs[i]); i--) streak++;
+      var best = 0, run = 0;
+      revs.forEach(function(r){ run = broke(r) ? 0 : run + 1; if(run > best) best = run; });
+      var wk = getWeekRange(new Date()), lwk = getWeekRange(parseLocalDate(shiftDate(wk.start, -7)));
+      var inWk = function(w){ return sum(revs.filter(function(r){ return r.date >= w.start && r.date <= w.end; }).map(broke)); };
+      var plOf = function(list){ var v = list.map(function(r){ return dayPL(r.date); }).filter(function(x){ return x !== null; }); return v.length ? mean(v) : null; };
+      var cleanDays = revs.filter(function(r){ return !broke(r); }), breakDays = revs.filter(function(r){ return broke(r); });
+      $("rv-tiles").innerHTML =
+        statCard("rvDays", "Days reviewed", String(revs.length), unrev.length ? unrev.length + " trading day" + (unrev.length === 1 ? "" : "s") + " not reviewed (30d)" : "All recent trading days reviewed") +
+        statCard("rvClean", "Clean days (30d)", last30.length ? Math.round(clean / last30.length * 100) + "%" : "—", last30.length ? clean + " of " + last30.length + " with no rule broken" : "") +
+        statCard("rvStreak", "Clean streak", String(streak), "Best: " + best) +
+        statCard("rvWeek", "Rules broken this week", String(inWk(wk)), "Last week: " + inWk(lwk)) +
+        statCard("rvPlClean", "Avg day, no breaks", fmtMoney(plOf(cleanDays)), cleanDays.length + " days") +
+        statCard("rvPlBroke", "Avg day, with breaks", fmtMoney(plOf(breakDays)), breakDays.length + " days");
+
+      // Breaks per week, last 8 weeks.
+      var weeks = [];
+      for(var w = 7; w >= 0; w--){
+        var r = getWeekRange(parseLocalDate(shiftDate(wk.start, -7 * w)));
+        var inR = revs.filter(function(x){ return x.date >= r.start && x.date <= r.end; });
+        weeks.push({ start: r.start, n: sum(inR.map(broke)), days: inR.length });
+      }
+      var max = Math.max.apply(null, weeks.map(function(x){ return x.n; }).concat([1]));
+      $("rv-weeks").innerHTML = weeks.some(function(x){ return x.days; }) ? '<h4>Rules broken per week</h4>' + weeks.map(function(x){
+        return '<div class="rv-bar"><span class="rv-bar-l">' + escapeHtml(fmtDayShort(x.start)) + '</span><span class="rv-bar-t"><span style="width:' + (x.n / max * 100) + '%"></span></span><span class="rv-bar-n">' +
+          (x.days ? x.n + " · " + x.days + " day" + (x.days === 1 ? "" : "s") : '<span class="hint">no reviews</span>') + "</span></div>";
+      }).join("") : "";
+
+      // Which rules break most.
+      var per = {};
+      revs.forEach(function(rv){ rv.items.forEach(function(it){
+        var p = per[it.id] = per[it.id] || { t: it.t, broke: 0, kept: 0, last: "" };
+        if(it.s === "broke"){ p.broke++; p.last = rv.date; } else if(it.s === "kept") p.kept++;
+      }); });
+      rules().forEach(function(r){ if(per[r.id]) per[r.id].t = r.t; });
+      var ids = Object.keys(per).filter(function(k){ return per[k].broke; }).sort(function(a, b){ return per[b].broke - per[a].broke || (per[a].last < per[b].last ? 1 : -1); });
+      $("rv-most").innerHTML = ids.length ? '<h4>Most broken rules</h4><table class="mini-table rv-most-t"><thead><tr><th>Rule</th><th>Broken</th><th>Kept</th><th>Last broken</th></tr></thead><tbody>' +
+        ids.map(function(k){ var p = per[k]; return "<tr><td>" + escapeHtml(p.t) + '</td><td class="neg">' + p.broke + "</td><td>" + p.kept + "</td><td>" + escapeHtml(fmtDayShort(p.last)) + "</td></tr>"; }).join("") +
+        "</tbody></table>" : (revs.length ? '<p class="hint">No rule broken in any review yet.</p>' : "");
+
+      // Recent days: reviews and trading days still to review.
+      var dates = days.filter(function(d){ return d >= shiftDate(today, -14); });
+      revs.forEach(function(r){ if(dates.indexOf(r.date) === -1) dates.push(r.date); });
+      dates.sort().reverse();
+      $("rv-list").innerHTML = dates.length ? dates.slice(0, 40).map(function(d){
+        var rv = reviewFor(d), n = rv ? broke(rv) : 0, pl = dayPL(d);
+        var names = rv ? rv.items.filter(function(it){ return it.s === "broke"; }).map(function(it){ return it.t.split(/[—:→]/)[0].trim(); }) : [];
+        return '<button type="button" class="rv-li' + (d === curDate ? " on" : "") + '" data-date="' + d + '"><span class="rv-li-d">' + escapeHtml(dayLabel(d)) + "</span>" +
+          (!rv ? '<span class="rv-pill todo">Not reviewed</span>' : n ? '<span class="rv-pill bad">' + n + " broken</span>" : '<span class="rv-pill ok">Clean</span>') +
+          '<span class="rv-li-pl">' + (pl === null ? "" : fmtMoney(pl)) + "</span>" +
+          '<span class="rv-li-why">' + escapeHtml(names.join(" · ")) + "</span></button>";
+      }).join("") : '<p class="hint">Nothing logged yet.</p>';
+    }
+    function fmtDayShort(date){ if(!date) return ""; var d = parseLocalDate(date); return d.getDate() + " " + MONTHS[d.getMonth()]; }
+
+    function render(){
+      cache = null;
+      $("rv-date").value = curDate;
+      $("rv-date-label").textContent = dayLabel(curDate) + (curDate === todayStr() ? " · today" : "");
+      $("rv-next").disabled = curDate >= todayStr();
+      var ev = evaluate(curDate);
+      renderDay(ev);
+      renderRules(ev);
+      renderProgress();
+      $("rv-edit-rules").hidden = editingRules;
+    }
+    function go(date){ if(!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return; curDate = date > todayStr() ? todayStr() : date; clearArmed = false; render(); }
+    // Previous / next day with trades (or a review); skips empty days.
+    function step(dir){
+      var list = tradingDays(); reviews().forEach(function(r){ if(list.indexOf(r.date) === -1) list.push(r.date); }); list.sort();
+      var pick = null;
+      if(dir < 0){ for(var i = list.length - 1; i >= 0; i--) if(list[i] < curDate){ pick = list[i]; break; } }
+      else { for(var j = 0; j < list.length; j++) if(list[j] > curDate){ pick = list[j]; break; } }
+      go(pick || (dir > 0 ? todayStr() : shiftDate(curDate, -1)));
+    }
+
+    $("rv-prev").addEventListener("click", function(){ step(-1); });
+    $("rv-next").addEventListener("click", function(){ step(1); });
+    $("rv-today").addEventListener("click", function(){ go(todayStr()); });
+    $("rv-date").addEventListener("change", function(){ go($("rv-date").value); });
+    $("rv-list").addEventListener("click", function(ev){ var b = ev.target.closest("[data-date]"); if(b){ go(b.dataset.date); $("rv-day-panel").scrollIntoView({ block: "start", behavior: "smooth" }); } });
+    $("rv-day").addEventListener("click", function(ev){ var b = ev.target.closest("[data-edit]"); if(b) startEdit(b.dataset.edit); });
+
+    $("rv-rules").addEventListener("click", function(ev){
+      if(editingRules) return editorClick(ev);
+      var b = ev.target.closest(".rv-st"); if(!b) return;
+      var id = b.closest(".rv-rule").dataset.id, rv = ensure(curDate);
+      var it = rv.items.filter(function(x){ return x.id === id; })[0];
+      if(!it){ var r = ruleRows(rv).filter(function(x){ return x.id === id; })[0]; it = { id: id, t: r ? r.t : id, s: "", note: "" }; rv.items.push(it); }
+      it.s = it.s === b.dataset.s ? "" : b.dataset.s;
+      touch(rv); render();
+      if(it.s === "broke"){ var inp = view.querySelector('.rv-rule[data-id="' + id + '"] .rv-note'); if(inp) inp.focus(); }
+    });
+    $("rv-rules").addEventListener("input", function(ev){
+      if(!ev.target.classList.contains("rv-note")) return;
+      var id = ev.target.closest(".rv-rule").dataset.id, rv = ensure(curDate);
+      rv.items.forEach(function(x){ if(x.id === id) x.note = ev.target.value.slice(0, 2000); });
+      touch(rv);
+    });
+    ["other", "well", "focus"].forEach(function(k){
+      $("rv-" + k).addEventListener("input", function(){
+        var had = !!reviewFor(curDate), rv = ensure(curDate);
+        rv[k] = $("rv-" + k).value.slice(0, k === "focus" ? 2000 : 4000);
+        touch(rv);
+        if(!had){ cache = null; renderRules(evaluate(curDate)); renderProgress(); }
+      });
+    });
+    $("rv-rest-kept").addEventListener("click", function(){
+      var rv = ensure(curDate), ev = evaluate(curDate);
+      ruleRows(rv).forEach(function(r){
+        var it = rv.items.filter(function(x){ return x.id === r.id; })[0];
+        if(!it){ it = { id: r.id, t: r.t, s: "", note: "" }; rv.items.push(it); }
+        if(!it.s) it.s = ev.res[r.id] && !ev.res[r.id].applies ? "na" : "kept";
+      });
+      touch(rv); render();
+    });
+    $("rv-clear").addEventListener("click", function(){
+      if(!clearArmed){ clearArmed = true; render(); return; }
+      clearArmed = false;
+      settings.dayReviews = reviews().filter(function(r){ return r.date !== curDate; });
+      saveSettings(); updateBadge(); render();
+    });
+
+    // ---- editing the rule list ----
+    $("rv-edit-rules").addEventListener("click", function(){ editingRules = true; rulesDraft = rules().map(function(r){ return Object.assign({}, r); }); render(); });
+    function readEditor(){
+      Array.prototype.forEach.call(view.querySelectorAll(".rv-edit-row"), function(row){
+        var r = rulesDraft[+row.dataset.i]; if(!r) return;
+        r.t = row.querySelector(".rv-ed-t").value; r.when = row.querySelector(".rv-ed-w").value;
+      });
+    }
+    function editorClick(ev){
+      var b = ev.target.closest("[data-ed]"); if(!b) return;
+      readEditor();
+      var row = b.closest(".rv-edit-row"), i = row ? +row.dataset.i : -1, a = b.dataset.ed;
+      if(a === "del") rulesDraft.splice(i, 1);
+      else if(a === "up" && i > 0){ var x = rulesDraft[i]; rulesDraft[i] = rulesDraft[i - 1]; rulesDraft[i - 1] = x; }
+      else if(a === "add") rulesDraft.push({ id: makeId(), t: "", when: "always", auto: "" });
+      else if(a === "default") rulesDraft = REVIEW_RULES_DEFAULT.map(function(r){ return Object.assign({}, r); });
+      else if(a === "cancel"){ editingRules = false; }
+      else if(a === "save"){
+        var list = normalizeReviewRules(rulesDraft);
+        settings.reviewRules = list && JSON.stringify(list) !== JSON.stringify(REVIEW_RULES_DEFAULT) ? list : null;
+        saveSettings(); editingRules = false;
+      }
+      render();
+      if(a === "add"){ var ins = view.querySelectorAll(".rv-ed-t"); if(ins.length) ins[ins.length - 1].focus(); }
+    }
+
+    function updateBadge(){
+      var tab = $("tab-review"); if(!tab) return;
+      cache = null;
+      var today = todayStr(), from = shiftDate(today, -7);
+      var n = tradingDays().filter(function(d){ return d >= from && d < today && !reviewFor(d); }).length;
+      var b = tab.querySelector(".tab-count");
+      if(n && !b){ b = document.createElement("span"); b.className = "tab-count"; tab.appendChild(b); }
+      if(b){ if(n){ b.textContent = n; b.title = n + " trading day" + (n === 1 ? "" : "s") + " not reviewed"; } else b.remove(); }
+    }
+    rvBadgeHook = updateBadge;
+    renderers.review = render;
+  })();
 
   btnWkPrev.addEventListener("click", function(){ weekOffset--; renderWeekly(); });
   btnWkNext.addEventListener("click", function(){ if(weekOffset < 0){ weekOffset++; renderWeekly(); } });
