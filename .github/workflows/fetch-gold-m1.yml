@@ -11,18 +11,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sym: [XAGUSD, EURUSD]
+        include:
+          - { sym: XAUUSD, start: "2025-01-01", end: "2025-12-31", tag: "2025" }
+          - { sym: XAGUSD, start: "2025-01-01", end: "2025-12-31", tag: "2025" }
+          - { sym: XAUUSD, start: "2026-11-19", end: "today", tag: "2026tail" }
     steps:
       - uses: actions/checkout@v4
       - name: Download ${{ matrix.sym }} M1 (Dukascopy, bid, GMT)
         shell: python
         env:
           SYM: ${{ matrix.sym }}
+          START: ${{ matrix.start }}
+          END: ${{ matrix.end }}
+          TAG: ${{ matrix.tag }}
         run: |
           import urllib.request, lzma, struct, datetime as dt, csv, time, sys, os
           from concurrent.futures import ThreadPoolExecutor
           sym = os.environ["SYM"]
-          start, end = dt.date(2026, 1, 1), dt.date.today()
+          start = dt.date.fromisoformat(os.environ["START"])
+          end = dt.date.today() if os.environ["END"] == "today" else dt.date.fromisoformat(os.environ["END"])
+          tag = os.environ["TAG"]
           # Saturdays have no trading
           days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
           days = [d for d in days if d.weekday() != 5]
@@ -51,14 +59,15 @@ jobs:
                   if err and d.weekday() < 5: fails.append((str(d), err))
                   if n % 25 == 0: print(n, d, len(rows), round(time.time() - t0), "s"); sys.stdout.flush()
           print(sym, "fails", len(fails), fails[:5]); print("rows", len(rows), rows[0] if rows else None, rows[-1] if rows else None)
-          with open(sym.lower() + "_m1_gmt.csv", "w", newline="") as f:
+          with open(sym.lower() + "_" + tag + "_m1_gmt.csv", "w", newline="") as f:
               w = csv.writer(f); w.writerow(["time_gmt", "open", "high", "low", "close", "volume"]); w.writerows(rows)
       - name: Commit data to this branch
         env:
           SYM: ${{ matrix.sym }}
+          TAG: ${{ matrix.tag }}
         run: |
-          f=$(echo "$SYM" | tr 'A-Z' 'a-z')_m1_gmt.csv
+          f=$(echo "$SYM" | tr 'A-Z' 'a-z')_${TAG}_m1_gmt.csv
           mkdir -p data && gzip -c "$f" > "data/$f.gz"
           git config user.name "data-bot" && git config user.email "data-bot@users.noreply.github.com"
-          git add "data/$f.gz" && git commit -m "$SYM M1 data [skip ci]"
+          git add "data/$f.gz" && git commit -m "$SYM $TAG M1 data [skip ci]"
           for i in 1 2 3 4 5; do git pull --rebase -q && git push && break; sleep 5; done
