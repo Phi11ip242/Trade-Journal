@@ -268,258 +268,39 @@
   <!-- ============ DASHBOARD VIEW ============ -->
   <!-- ============ BACKTEST VIEW ============ -->
   <section id="view-backtest" class="view hidden">
-    <div class="sb-toast" id="sb-toast" role="status" hidden></div>
-    <details class="panel pc" id="pc" open>
+    <div class="panel">
+      <div class="week-bar">
+        <button type="button" class="ghost small" id="sm-prev" aria-label="Previous weekday">&lsaquo;</button>
+        <div class="week-range" id="sm-date-label"></div>
+        <button type="button" class="ghost small" id="sm-next" aria-label="Next weekday">&rsaquo;</button>
+        <div class="week-export">
+          <input type="date" id="sm-date" aria-label="Pick a day">
+          <button type="button" class="ghost small" id="sm-resume">Next session to test</button>
+        </div>
+      </div>
+      <div class="hint">Three sessions, three hours each. Get on the chart 20 minutes before the open, read the bias and pools, tell the story, and only take setups until the window closes. Two losses and the session is done. Every change saves.</div>
+      <div class="ot-closed" id="sm-closed" hidden></div>
+      <div class="sm-tabs" id="sm-tabs" role="tablist"></div>
+      <div id="sm-session"></div>
+    </div>
+
+    <details class="panel pc" id="pc">
       <summary>Pre-session checklist <span class="pc-progress" id="pc-progress"></span></summary>
       <div id="pc-body"></div>
     </details>
-    <div class="panel">
-      <h2 class="form-title">Day backtest</h2>
-      <div class="hint">One log for the whole day: bias reads, pools and the story run through the day, and every entry gets a time — its session (Asia / London / New York) is set from that time. Saving keeps the day, so the next entry starts filled in.</div>
-      <div class="sb-draft" id="sb-draft" hidden></div>
-      <form id="sb-form" novalidate>
-        <div class="grid field-gap">
-          <div class="field"><label for="sb-date">Date (on the chart)</label><input type="date" id="sb-date"></div>
-        </div>
-        <fieldset>
-          <legend>Bias</legend>
-          <div class="sb-bias" id="sb-bias"></div>
-        </fieldset>
-        <fieldset>
-          <legend>Liquidity pools</legend>
-          <div class="hint">Tap every pool sitting at that level (e.g. PDH + Asia high), add the price and the day it formed. Only fill the 2nd row when it's close by.</div>
-          <div class="sb-liq-row">
-            <div class="sb-liq-head"><strong>2nd above</strong><span class="hint" id="sb-liq-a2-age"></span></div>
-            <div class="bt-chips" id="sb-liq-a2"></div>
-            <div class="sb-liq-in"><label>Price <input type="number" step="any" inputmode="decimal" id="sb-liq-a2-price"></label><label>Formed on <input type="date" id="sb-liq-a2-formed"></label></div>
-          </div>
-          <div class="sb-liq-row">
-            <div class="sb-liq-head"><strong>1st above</strong><span class="hint" id="sb-liq-a1-age"></span></div>
-            <div class="bt-chips" id="sb-liq-a1"></div>
-            <div class="sb-liq-in"><label>Price <input type="number" step="any" inputmode="decimal" id="sb-liq-a1-price"></label><label>Formed on <input type="date" id="sb-liq-a1-formed"></label></div>
-          </div>
-          <div class="sb-liq-row">
-            <div class="sb-liq-head"><strong>1st below</strong><span class="hint" id="sb-liq-b1-age"></span></div>
-            <div class="bt-chips" id="sb-liq-b1"></div>
-            <div class="sb-liq-in"><label>Price <input type="number" step="any" inputmode="decimal" id="sb-liq-b1-price"></label><label>Formed on <input type="date" id="sb-liq-b1-formed"></label></div>
-          </div>
-          <div class="sb-liq-row">
-            <div class="sb-liq-head"><strong>2nd below</strong><span class="hint" id="sb-liq-b2-age"></span></div>
-            <div class="bt-chips" id="sb-liq-b2"></div>
-            <div class="sb-liq-in"><label>Price <input type="number" step="any" inputmode="decimal" id="sb-liq-b2-price"></label><label>Formed on <input type="date" id="sb-liq-b2-formed"></label></div>
-          </div>
-          <div class="field field-gap"><label for="sb-pools-note">Pools note (optional)</label><input type="text" id="sb-pools-note" placeholder="anything else about the liquidity"></div>
-        </fieldset>
-        <fieldset>
-          <legend>What I see</legend>
-          <textarea id="sb-story" class="bts-story" placeholder="The whole day, as you go: 02:40 check… 07:35 XAU and XAG swept the Asia high, EUR didn't…"></textarea>
-          <div class="sb-note-row field-gap"><input type="text" id="sb-note-time" inputmode="numeric" placeholder="09:40" aria-label="Chart time"><input type="text" id="sb-note-text" placeholder="Quick note at this chart time…" aria-label="Note"><button type="button" class="ghost small" id="sb-note-add">Add</button></div>
-        </fieldset>
-        <fieldset>
-          <legend>Trade<span id="sb-entry-no"></span></legend>
-          <div class="sb-mates" id="sb-mates" hidden></div>
-          <div class="sb-dir-row field-gap"><div class="bt-chips" id="sb-dir"></div><span id="sb-trend" class="sb-trend"></span><span id="sb-session-auto" class="hint"></span></div>
-          <div id="sb-notrade" class="field-gap">
-            <div class="sb-note-row"><input type="text" id="sb-nt-time" inputmode="numeric" placeholder="16:40" aria-label="Chart time"><input type="text" id="sb-nt-why" placeholder="Why no trade? e.g. POI invalidated / no CHoCH / no retest / RR didn't fit" aria-label="Why no trade"></div>
-            <div class="hint">Saved as its own 'No trade' line for the day (its session is set from the time).</div>
-          </div>
-          <div id="sb-trade" hidden>
-            <div class="field field-gap"><span class="label">This entry was…</span><div class="bt-chips" id="sb-taken"></div></div>
-            <div class="field field-gap"><span class="label">Confluences</span><div class="bt-chips" id="sb-conf"></div></div>
-            <div class="field field-gap" id="sb-sweep-row" hidden><span class="label">Which liquidity was swept</span><div class="bt-chips" id="sb-sweep"></div></div>
-            <div class="field field-gap" id="sb-smt-row" hidden><span class="label">SMT</span><div class="bt-chips" id="sb-smt"></div></div>
-            <div class="field field-gap" id="sb-fvg-row" hidden><span class="label">HTF FVG timeframes</span><div class="bt-chips" id="sb-fvg"></div></div>
-            <div class="field field-gap"><span class="label">LTF obstacles in the way of the entry</span><div class="bt-chips" id="sb-obst"></div></div>
-            <div class="field field-gap"><span class="label">Confirmation</span><div class="bt-chips" id="sb-confirm"></div></div>
-            <div class="grid field-gap">
-              <div class="field"><label for="sb-entry">Entry</label><input type="number" step="any" inputmode="decimal" id="sb-entry"></div>
-              <div class="field"><label for="sb-time">Time</label><input type="text" id="sb-time" inputmode="numeric" placeholder="07:55"></div>
-              <div class="field"><label for="sb-sl">SL</label><input type="number" step="any" inputmode="decimal" id="sb-sl"></div>
-              <div class="field"><label for="sb-tp">TP</label><input type="number" step="any" inputmode="decimal" id="sb-tp"></div>
-            </div>
-            <div class="bt-readout field-gap" id="sb-readout"></div>
-            <div class="field field-gap"><span class="label">SL reason</span><div class="bt-chips" id="sb-slr"></div></div>
-            <div class="field field-gap"><span class="label">TP target</span><div class="bt-chips" id="sb-tpt"></div></div>
-            <textarea id="sb-plan" hidden aria-hidden="true"></textarea>
-          </div>
-        </fieldset>
-        <fieldset id="sb-result-set">
-          <legend>Result</legend>
-          <div class="field"><span class="label">Outcome</span><div class="bt-chips" id="sb-outcome"></div></div>
-          <div class="grid field-gap">
-            <div class="field"><label for="sb-mfe">Max in favour (pips)</label><input type="number" step="any" inputmode="decimal" id="sb-mfe"><div class="bt-chips sb-mini" id="sb-mfe-open"></div></div>
-            <div class="field"><label for="sb-mae">Max against (pips)</label><input type="number" step="any" inputmode="decimal" id="sb-mae"></div>
-            <div class="field"><label for="sb-beAt">Moved to BE at (pips in)</label><input type="number" step="any" inputmode="decimal" id="sb-beAt"><div class="hint sb-mini" id="sb-be-hint"></div></div>
-            <div class="field"><label for="sb-beClose" id="sb-beclose-label">Lowest price after BE (only if it came close)</label><input type="number" step="any" inputmode="decimal" id="sb-beClose"><div class="hint sb-mini" id="sb-beclose-hint"></div></div>
-            <div class="field"><label for="sb-exit-time">TP / BE / SL hit at</label><input type="text" id="sb-exit-time" inputmode="numeric" placeholder="10:19"></div>
-          </div>
-          <div class="field field-gap"><span class="label">Grade</span><div class="bt-chips" id="sb-grade"></div><div class="hint" id="sb-grade-hint"></div></div>
-          <div class="field field-gap"><label for="sb-notes">Notes / lesson</label><textarea id="sb-notes" rows="2"></textarea></div>
-          <div class="sb-todo field-gap" id="sb-todo-now"></div>
-        </fieldset>
-        <div class="form-error field-gap" id="sb-error" hidden></div>
-        <div class="form-actions field-gap">
-          <button type="submit" class="primary" id="sb-save">Save</button>
-          <button type="button" class="ghost" id="sb-next">Next day →</button>
-          <button type="button" class="ghost" id="sb-clear">Clear</button>
-          <button type="button" class="ghost" id="sb-cancel" hidden>Cancel edit</button>
-          <span class="hint" id="sb-saved" hidden>Saved ✓ — context kept for the next trade</span>
-        </div>
-      </form>
-    </div>
 
-    <div class="panel" id="sb-log-panel">
-      <h2 class="panel-title">Backtest log <span class="hint" id="sb-shown"></span></h2>
-      <div class="sb-filters">
-        <div class="bt-chips" id="sb-filter">
-          <button type="button" class="bt-chip sb-chip" data-f="all">All</button>
-          <button type="button" class="bt-chip sb-chip" data-f="today">Today</button>
-          <button type="button" class="bt-chip sb-chip" data-f="week">This week</button>
-          <button type="button" class="bt-chip sb-chip" data-f="month">This month</button>
-          <button type="button" class="bt-chip sb-chip sb-todo-btn" data-f="todo" aria-pressed="false">Not finished</button>
-        </div>
-        <div class="sb-range"><label>From <input type="date" id="sb-from"></label><label>To <input type="date" id="sb-to"></label></div>
-      </div>
-      <div id="sb-stats" class="field-gap"></div>
-      <div id="sb-log" class="bts-list field-gap"></div>
-    </div>
-
-    <details class="panel bt-full">
-      <summary>Quick replay stories</summary>
     <div class="panel">
-      <h2 class="form-title">Replay story</h2>
-      <div class="hint">Pick the date, write what you see on the chart, save. Later we look back over the stories and decide what's worth recording as fields.</div>
-      <form id="bts-form" novalidate>
-        <div class="grid field-gap">
-          <div class="field"><label for="bts-date">Date (on the chart)</label><input type="date" id="bts-date"></div>
-          <div class="field"><label for="bts-model">Strategy</label><select id="bts-model"></select></div>
-        </div>
-        <div class="field field-gap"><label for="bts-story">What I see</label><textarea id="bts-story" class="bts-story" placeholder="e.g. NY open 16:30, 15M candle 4105–4122. 5M broke the high at 16:50 with a big candle, retested the high at 17:05 and wicked back in, then ran 150 pips. Daily bullish..."></textarea></div>
-        <div class="form-error field-gap" id="bts-error" hidden></div>
-        <div class="form-actions field-gap">
-          <button type="submit" class="primary" id="bts-save">Save story</button>
-          <button type="button" class="ghost" id="bts-cancel" hidden>Cancel edit</button>
-        </div>
-      </form>
+      <div class="rv-rules-head"><h2 class="form-title">Backtest stats</h2><div class="bt-chips" id="sm-filter"></div></div>
+      <div class="stats-grid" id="sm-tiles"></div>
+      <div class="equity-chart ot-chart field-gap" id="sm-chart"></div>
+      <div class="bt-breakdowns field-gap" id="sm-breakdowns"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="sm-csv">Download CSV</button></div>
     </div>
 
     <div class="panel">
-      <div class="bt-head">
-        <h2 class="panel-title">My stories <span class="hint" id="bts-count"></span></h2>
-        <div class="bts-tools"><label class="bt-filter">Strategy <select id="bts-filter"></select></label><button type="button" class="ghost small" id="bts-copy">Copy all</button></div>
-      </div>
-      <div id="bts-list" class="bts-list"></div>
+      <h2 class="form-title">Days tested</h2>
+      <div class="rv-list" id="sm-days"></div>
     </div>
-    </details>
-
-    <details class="panel bt-full">
-      <summary>Full backtest form, stats and log</summary>
-    <div class="panel">
-      <h2 class="form-title" id="bt-form-title">Log a backtest</h2>
-      <div class="hint">Practice trades from replay or chart study. They never touch your balance or real stats — this tab is all about the data: setups, confluences, confirmations, R and lessons.</div>
-      <form id="bt-form" novalidate>
-        <fieldset>
-          <legend>Setup</legend>
-          <div class="grid">
-            <div class="field"><label for="bt-date">Date (on the chart)</label><input type="date" id="bt-date"></div>
-            <div class="field"><label for="bt-time">Time</label><input type="text" id="bt-time" placeholder="e.g. 10:45" inputmode="numeric"></div>
-            <div class="field"><label for="bt-pair">Pair</label><select id="bt-pair"></select></div>
-            <div class="field"><label for="bt-direction">Direction</label><select id="bt-direction"><option>Buy</option><option>Sell</option></select></div>
-            <div class="field"><label for="bt-session">Session</label><select id="bt-session"></select></div>
-            <div class="field"><label for="bt-model">Model</label><select id="bt-model"></select></div>
-          </div>
-        </fieldset>
-        <fieldset id="bt-orb" hidden>
-          <legend>Opening range (ORB)</legend>
-          <div class="hint">The range is the <strong>first 15M candle</strong> after the open. The breakout is a <strong>5M candle that closes outside it</strong>. Times are SAST as they are now (early Nov to mid-Mar). From mid-March to early November all three opens are an hour earlier: Asia 02:00, London 08:00, New York 15:30.</div>
-          <div class="grid field-gap">
-            <div class="field"><label for="bt-orb-open">Open</label><select id="bt-orb-open"></select></div>
-            <div class="field"><label for="bt-orb-high">15M candle high</label><input type="number" step="any" inputmode="decimal" id="bt-orb-high"></div>
-            <div class="field"><label for="bt-orb-low">15M candle low</label><input type="number" step="any" inputmode="decimal" id="bt-orb-low"></div>
-            <div class="field"><label for="bt-orb-news">News</label><select id="bt-orb-news"></select></div>
-            <div class="field"><label for="bt-orb-break-time">5M breakout time</label><input type="text" id="bt-orb-break-time" placeholder="e.g. 16:50" inputmode="numeric"></div>
-            <div class="field"><label for="bt-orb-candle">Breakout candle</label><select id="bt-orb-candle"></select></div>
-            <div class="field"><label for="bt-orb-fvg">Left an FVG?</label><select id="bt-orb-fvg"></select></div>
-            <div class="field"><label for="bt-orb-entry">Entry</label><select id="bt-orb-entry"></select></div>
-            <div class="field"><label for="bt-orb-retest">How it retested</label><select id="bt-orb-retest"></select></div>
-            <div class="field"><label for="bt-orb-retest-time">Retest time</label><input type="text" id="bt-orb-retest-time" placeholder="e.g. 17:05" inputmode="numeric"></div>
-            <div class="field"><label for="bt-orb-stop">Stop at</label><select id="bt-orb-stop"></select></div>
-          </div>
-          <div class="bt-orb-sl field-gap">
-            <span class="label">Set the stop for me:</span>
-            <button type="button" class="ghost small" data-orb-sl="mid">At the midpoint</button>
-            <button type="button" class="ghost small" data-orb-sl="side">Other side of the range</button>
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Bias</legend>
-          <div class="grid bt-bias">
-            <div class="field"><label for="bt-b-daily">Daily</label><select id="bt-b-daily" data-bias="daily"></select></div>
-            <div class="field"><label for="bt-b-h4">4H</label><select id="bt-b-h4" data-bias="h4"></select></div>
-            <div class="field"><label for="bt-b-h1">1H</label><select id="bt-b-h1" data-bias="h1"></select></div>
-            <div class="field"><label for="bt-b-m15">15M</label><select id="bt-b-m15" data-bias="m15"></select></div>
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Confluences &amp; confirmation</legend>
-          <div class="bt-chips" id="bt-confluences" role="group" aria-label="Confluences"></div>
-          <div class="grid field-gap">
-            <div class="field"><label for="bt-confirmation">Confirmation</label><select id="bt-confirmation"></select></div>
-            <div class="field"><label for="bt-confirmation-note">Details</label><input type="text" id="bt-confirmation-note" placeholder="e.g. 1M CHoCH body close, retest at 4071"></div>
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Trade</legend>
-          <div class="grid">
-            <div class="field"><label for="bt-entry">Entry</label><input type="number" step="any" inputmode="decimal" id="bt-entry"></div>
-            <div class="field"><label for="bt-sl">Stop loss</label><input type="number" step="any" inputmode="decimal" id="bt-sl"></div>
-            <div class="field"><label for="bt-tp">Take profit (planned)</label><input type="number" step="any" inputmode="decimal" id="bt-tp"></div>
-            <div class="field"><label for="bt-status">Status</label><select id="bt-status"></select></div>
-            <div class="field"><label for="bt-be">Stop to BE at (price)</label><input type="number" step="any" inputmode="decimal" id="bt-be" placeholder="where I'd go breakeven"></div>
-            <div class="field"><label for="bt-result">Result</label><select id="bt-result"></select></div>
-            <div class="field"><label for="bt-exit">Exit price (if closed manually)</label><input type="number" step="any" inputmode="decimal" id="bt-exit"></div>
-            <div class="field"><label for="bt-mfe">Max pips in favour</label><input type="number" step="any" inputmode="decimal" id="bt-mfe" placeholder="how far it ran"></div>
-            <div class="field"><label for="bt-mae">Max pips against</label><input type="number" step="any" inputmode="decimal" id="bt-mae" placeholder="heat before it went"></div>
-          </div>
-          <div class="bt-readout field-gap" id="bt-readout"></div>
-        </fieldset>
-        <fieldset>
-          <legend>Review</legend>
-          <div class="grid">
-            <div class="field"><label for="bt-grade">Setup grade</label><select id="bt-grade"></select></div>
-            <div class="field"><label for="bt-taken">Was it…</label><select id="bt-taken"></select></div>
-          </div>
-          <div class="field field-gap"><span class="label">Mistakes (tap all that apply)</span><div class="bt-chips" id="bt-mistake-tags"></div></div>
-          <div class="grid field-gap">
-            <div class="field"><label for="bt-mistakes">Mistakes</label><textarea id="bt-mistakes" placeholder="What would I have done wrong?"></textarea></div>
-            <div class="field"><label for="bt-lessons">Lessons</label><textarea id="bt-lessons" placeholder="What does this setup teach me?"></textarea></div>
-            <div class="field"><label for="bt-notes">Notes</label><textarea id="bt-notes" placeholder="Anything else — what I saw, what I'd add to the model, ideas to test"></textarea></div>
-          </div>
-          <div class="field field-gap"><label for="bt-link">Screenshot link (optional)</label><input type="url" id="bt-link" placeholder="TradingView snapshot link"></div>
-        </fieldset>
-        <div class="form-error field-gap" id="bt-error" hidden></div>
-        <div class="form-actions field-gap">
-          <button type="submit" class="primary" id="bt-save">Save backtest</button>
-          <button type="button" class="ghost" id="bt-cancel" hidden>Cancel edit</button>
-        </div>
-      </form>
-    </div>
-
-    <div class="panel">
-      <div class="bt-head">
-        <h2 class="panel-title">Backtest stats</h2>
-        <label class="bt-filter">Model <select id="bt-filter-model"></select></label>
-      </div>
-      <div class="stats-grid" id="bt-stats"></div>
-      <div class="bt-breakdowns field-gap" id="bt-breakdowns"></div>
-      <div class="field-gap" id="bt-orb-breakdowns"></div>
-    </div>
-
-    <div class="panel">
-      <h2 class="panel-title">Backtest log</h2>
-      <div class="mini-scroll"><table class="mini-table bt-table" id="bt-table"></table></div>
-    </div>
-    </details>
   </section>
 
   <section id="view-dash" class="view hidden">
