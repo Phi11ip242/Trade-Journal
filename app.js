@@ -585,10 +585,23 @@
   var SM_SMT_TFS = ["5M", "15M", "1H", "4H"];
   var SM_CONFIRMS = ["CHoCH + retest", "CHoCH + retest + engulfing", "iFVG", "Engulfing", "BOS + retest"];
   var SM_CONFIRM_TFS = ["1M", "3M", "5M", "15M"];
-  var SM_RESULTS = ["TP", "SL", "BE", "Closed early", "Still open"];
+  var SM_RESULTS = ["TP", "SL", "BE", "Trailed SL hit", "Closed early", "Still open"];
+  // Trade management: every SL move (BE or trail) and partial close, with why.
+  var SM_STEP_ACTIONS = ["Move SL", "Partial close"];
+  var SM_STEP_REASONS = ["BE rule (+50 / +30 pips)", "Structure shift", "New swing formed", "R target hit", "Reached area / pool", "News coming", "Session ending", "Other"];
+  var SM_STEP_PCTS = ["25", "33", "50", "75"];
+  function normalizeSmcStep(x){
+    x = x && typeof x === "object" ? x : {};
+    var pct = num(x.pct);
+    return { id: str(x.id) || makeId(), time: str(x.time).slice(0, 5), action: pickOne(x.action, SM_STEP_ACTIONS) || "Move SL",
+      price: num(x.price), pct: pct !== null && pct > 0 && pct <= 100 ? pct : null, now: num(x.now), reason: pickOne(x.reason, SM_STEP_REASONS) };
+  }
   var SM_TPAT = ["1st above", "2nd above", "1st below", "2nd below", "Other"];
-  // Your entry idea: the POI timeframe sets the confirmation timeframe.
-  var SM_CONFIRM_RULE = { "15M": "5M", "1H": "3M", "4H": "1M", "1D": "1M" };
+  function stepsText(e){
+    return (e.steps || []).map(function(st){
+      return (st.time ? st.time + " " : "") + (st.action === "Partial close" ? "Partial " + (st.pct || "?") + "% at " : "SL to ") + (st.price === null ? "?" : st.price) + (st.reason ? " (" + st.reason + ")" : "");
+    }).join("; ");
+  }
   function normalizeSmcEntry(e){
     e = e && typeof e === "object" ? e : {};
     return { id: str(e.id) || makeId(), time: str(e.time).slice(0, 5), taken: pickOne(e.taken, SB_TAKEN) || "Backtest", dir: pickOne(e.dir, DIRECTIONS),
@@ -597,7 +610,8 @@
       confirm: pickOne(e.confirm, SM_CONFIRMS), confirmTf: pickOne(e.confirmTf, SM_CONFIRM_TFS),
       price: num(e.price), sl: num(e.sl), tp: num(e.tp), tpAt: pickOne(e.tpAt, SM_TPAT),
       grade: pickOne(e.grade, SB_GRADES), result: pickOne(e.result, SM_RESULTS), exit: num(e.exit),
-      mfe: num(e.mfe), mae: num(e.mae), note: str(e.note).slice(0, 2000), copiedAt: Number(e.copiedAt) || 0 };
+      mfe: num(e.mfe), mae: num(e.mae), note: str(e.note).slice(0, 2000), copiedAt: Number(e.copiedAt) || 0,
+      steps: Array.isArray(e.steps) ? e.steps.slice(0, 20).map(normalizeSmcStep) : [] };
   }
   function normalizeSmcSession(s){
     s = s && typeof s === "object" ? s : {};
@@ -634,17 +648,35 @@
       var e = o.e, sign = e.dir === "Sell" ? -1 : 1, c = { i: o.i, n: k, rel: o.rel, risk: null, plannedR: null, r: null, trend: "", flags: [], warn: "" };
       if(e.price !== null && e.sl !== null && e.price !== e.sl) c.risk = Math.abs(e.price - e.sl);
       if(c.risk && e.tp !== null) c.plannedR = Math.round(Math.abs(e.tp - e.price) / c.risk * 100) / 100;
-      if(e.result === "TP") c.r = c.plannedR;
-      else if(e.result === "SL") c.r = -1;
-      else if(e.result === "BE") c.r = 0;
-      else if(e.result === "Closed early" && c.risk && e.exit !== null) c.r = Math.round((e.exit - e.price) * sign / c.risk * 100) / 100;
+      // R from what was actually done: partials at their price, the rest where it closed
+      // (TP, the original SL, entry for BE, the last moved SL, or the exit price).
+      var left = 1, partR = 0, lastSl = e.sl, moves = [], firstMove = null;
+      e.steps.forEach(function(st){
+        if(st.action === "Partial close" && st.price !== null && st.pct && c.risk){
+          var take = Math.min(st.pct / 100, left); partR += take * (st.price - e.price) * sign / c.risk; left -= take;
+        }
+        if(st.action === "Move SL" && st.price !== null){
+          lastSl = st.price; moves.push(st);
+          if(!firstMove) firstMove = st;
+        }
+      });
+      var exitPx = e.result === "TP" ? e.tp : e.result === "SL" ? e.sl : e.result === "BE" ? e.price : e.result === "Trailed SL hit" ? lastSl : e.result === "Closed early" ? e.exit : null;
+      if(c.risk && exitPx !== null && e.price !== null) c.r = Math.round((partR + left * (exitPx - e.price) * sign / c.risk) * 100) / 100;
+      c.partR = e.steps.some(function(st){ return st.action === "Partial close"; }) && c.risk ? Math.round(partR * 100) / 100 : null;
+      c.left = Math.round(left * 100);
+      c.moves = moves.length;
+      c.lastSl = moves.length ? lastSl : null;
+      c.lockedPips = moves.length && e.price !== null ? Math.round((lastSl - e.price) * sign / pip) : null;
+      c.firstMovePips = firstMove && firstMove.now !== null && e.price !== null ? Math.round((firstMove.now - e.price) * sign / pip) : null;
+      c.finalReason = e.result === "Trailed SL hit" && moves.length ? moves[moves.length - 1].reason : "";
+      // What the trail kept over sitting at BE (the rest closing at entry).
+      c.trailVsBe = e.result === "Trailed SL hit" && c.risk && e.price !== null ? Math.round(left * (lastSl - e.price) * sign / c.risk * 100) / 100 : null;
+      c.captured = c.r !== null && c.risk && e.mfe > 0 ? Math.round(c.r * (c.risk / pip) / e.mfe * 100) : null;
       c.trend = !e.dir ? "" : !call.call ? "No bias" : (call.call === "Buys") === (e.dir === "Buy") ? "With trend" : "Counter trend";
       c.tied = !!(e.dir && call.mixed);
       if(o.rel !== null && (o.rel < -20 || o.rel > 180)) c.flags.push("outside the window");
       if(stopAt !== -1) c.flags.push("after the 2-loss stop");
       if(c.r !== null && c.r < 0 && ++losses === 2) stopAt = k;
-      c.rule = SM_CONFIRM_RULE[e.poiTf] || "";
-      c.ruleOk = !c.rule || !e.confirmTf ? "" : e.confirmTf === c.rule ? "Followed" : "Different";
       if(e.dir && e.price !== null){
         if(e.sl !== null && (e.sl - e.price) * sign > 0) c.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
         else if(e.tp !== null && (e.tp - e.price) * sign < 0) c.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
@@ -2178,7 +2210,14 @@
       bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
       if(e.result) bits.push('Result <strong class="' + rCls(c.r) + '">' + (e.result === "Still open" ? "open" : fmtR(c.r)) + "</strong>");
       var lines = '<div>' + bits.join(" · ") + "</div>";
-      if(c.rule) lines += '<div>Rule: ' + e.poiTf + " POI → <strong>" + c.rule + "</strong> confirmation" + (c.ruleOk === "Followed" ? ' <span class="pos">✓ followed</span>' : c.ruleOk === "Different" ? ' <span class="ot-warn">— you used ' + e.confirmTf + "</span>" : "") + "</div>";
+      var mg = [];
+      if(c.partR !== null) mg.push("Partials <strong>" + fmtR(c.partR) + "</strong> · " + c.left + "% left");
+      if(c.lockedPips !== null) mg.push("SL moved " + c.moves + "× — last at <strong>" + (c.lockedPips > 0 ? "+" : "") + c.lockedPips + " pips</strong>" + (c.lockedPips > 0 ? " locked" : c.lockedPips === 0 ? " (BE)" : ""));
+      if(c.firstMovePips !== null) mg.push("First move at <strong>+" + c.firstMovePips + " pips</strong> in profit");
+      if(c.trailVsBe !== null) mg.push("Trail vs BE <strong class=\"" + rCls(c.trailVsBe) + "\">" + fmtR(c.trailVsBe) + "</strong>");
+      if(c.captured !== null) mg.push("Caught <strong>" + c.captured + "%</strong> of the max move");
+      if(mg.length) lines += "<div>" + mg.join(" · ") + "</div>";
+      if(e.result === "Trailed SL hit" && !c.moves) lines += '<div class="ot-warn">Add the SL move that got hit (+ SL move / partial)</div>';
       if(c.rubric) lines += "<div>Rubric says <strong>" + c.rubric.grade + "</strong>" + (c.rubric.miss.length ? " — " + escapeHtml(c.rubric.miss.join(", ")) : "") + (e.grade && e.grade !== c.rubric.grade ? ' <span class="ot-warn">(you picked ' + e.grade + ")</span>" : "") + "</div>";
       if(c.flags.length) lines += '<div class="neg">Rule break: ' + c.flags.join(" and ") + "</div>";
       if(c.warn) lines += '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>";
@@ -2196,15 +2235,31 @@
         '<div class="ot-row"><span class="label">POI · timeframe</span><div class="bt-chips">' + chips("poi", SM_POIS, e.poi, i) + '<span class="ot-sep"></span>' + chips("poiTf", SM_POI_TFS, e.poiTf, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">SMT · timeframe</span><div class="bt-chips">' + chips("smt", SB_SMT_PAIRS, e.smt, i) + '<span class="ot-sep"></span>' + chips("smtTf", SM_SMT_TFS, e.smtTf, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Confirmation · timeframe</span><div class="bt-chips">' + chips("confirm", SM_CONFIRMS, e.confirm, i) + '<span class="ot-sep"></span>' +
-          chips("confirmTf", SM_CONFIRM_TFS, e.confirmTf, i, { cls: function(t){ return c && c.rule === t ? "sm-sugg" : ""; } }) + "</div></div>" +
+          chips("confirmTf", SM_CONFIRM_TFS, e.confirmTf, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Grade</span><div class="bt-chips">' + chips("grade", SB_GRADES, e.grade, i) + "</div></div>" +
         '<div class="ot-prices"><label>Entry ' + inp("price", numVal(e.price), "", i) + "</label><label>SL " + inp("sl", numVal(e.sl), "", i) + "</label><label>TP " + inp("tp", numVal(e.tp), "", i) + "</label></div>" +
         '<div class="ot-row"><span class="label">TP at</span><div class="bt-chips">' + chips("tpAt", SM_TPAT, e.tpAt, i) + "</div></div>" +
-        '<div class="ot-row"><span class="label">Result</span><div class="bt-chips">' + chips("result", SM_RESULTS, e.result, i, { cls: resultCls }) + "</div></div>" +
+        stepsBlock(e, i) +
+        '<div class="ot-row"><span class="label">Result <span class="hint">— how the rest of the position closed</span></span><div class="bt-chips">' + chips("result", SM_RESULTS, e.result, i, { cls: resultCls }) + "</div></div>" +
         (e.result === "Closed early" ? '<div class="ot-prices"><label>Exit price ' + inp("exit", numVal(e.exit), "", i) + "</label></div>" : "") +
         '<div class="ot-prices"><label>Max pips in favour ' + inp("mfe", numVal(e.mfe), "how far it ran", i) + "</label><label>Max pips against " + inp("mae", numVal(e.mae), "worst heat", i) + "</label></div>" +
         '<div class="ot-row"><input type="text" data-k="note" data-e="' + i + '" value="' + escapeHtml(e.note) + '" placeholder="Note on this trade (management, mistakes…)"></div>' +
         '<div class="ot-calc" data-calc="e' + i + '">' + entryCalc(s, e, c) + "</div></div>";
+    }
+    function stepsBlock(e, i){
+      return '<div class="sm-mgmt"><span class="label sm-lbl">Management — BE, trailing SL and partials</span>' +
+        e.steps.map(function(st, j){
+          var partial = st.action === "Partial close";
+          return '<div class="sm-step" data-st="' + j + '">' +
+            '<div class="sm-step-top"><input type="text" class="sm-step-time" inputmode="numeric" data-sk="time" data-e="' + i + '" data-st="' + j + '" value="' + escapeHtml(st.time) + '" placeholder="time">' +
+            '<div class="bt-chips">' + chips("stepAction", SM_STEP_ACTIONS, st.action, i, { extra: 'data-st="' + j + '"' }) + "</div>" +
+            '<button type="button" class="ghost small danger" data-act="delstep" data-e="' + i + '" data-st="' + j + '" aria-label="Remove this step">✕</button></div>' +
+            '<div class="ot-prices"><label>' + (partial ? "Closed at" : "New SL") + ' <input type="text" inputmode="decimal" data-sk="price" data-e="' + i + '" data-st="' + j + '" value="' + escapeHtml(numVal(st.price)) + '"></label>' +
+              '<label>Price at the time <input type="text" inputmode="decimal" data-sk="now" data-e="' + i + '" data-st="' + j + '" value="' + escapeHtml(numVal(st.now)) + '" placeholder="optional"></label></div>' +
+            (partial ? '<div class="ot-row"><span class="label">% of the position</span><div class="bt-chips">' + chips("stepPct", SM_STEP_PCTS, st.pct === null ? "" : String(st.pct), i, { extra: 'data-st="' + j + '"', label: function(x){ return x + "%"; } }) + "</div></div>" : "") +
+            '<div class="ot-row"><span class="label">Why</span><div class="bt-chips">' + chips("stepReason", SM_STEP_REASONS, st.reason, i, { extra: 'data-st="' + j + '"' }) + "</div></div></div>";
+        }).join("") +
+        '<div class="form-actions"><button type="button" class="ghost small" data-act="addstep" data-e="' + i + '">+ SL move / partial</button></div></div>';
     }
     // While typing: only the worked-out bits change, so the field keeps focus.
     function refreshCalc(){
@@ -2232,15 +2287,26 @@
         if(btn.dataset.e !== undefined){
           var e = entryAt(s, +btn.dataset.e);
           if(g === "smt"){ var k = e.smt.indexOf(v); if(k === -1) e.smt.push(v); else e.smt.splice(k, 1); }
+          else if(g === "stepAction" || g === "stepReason" || g === "stepPct"){
+            var st = e.steps[+btn.dataset.st]; if(!st) return;
+            if(g === "stepAction") st.action = v;
+            else if(g === "stepReason") st.reason = st.reason === v ? "" : v;
+            else st.pct = st.pct === +v ? null : +v;
+          }
           else if(ENTRY_ONE[g]){
             e[g] = e[g] === v ? (g === "taken" ? "Backtest" : "") : v;
-            // Suggest the confirmation timeframe from the POI timeframe.
-            if(g === "poiTf" && e.poiTf && !e.confirmTf && SM_CONFIRM_RULE[e.poiTf]) e.confirmTf = SM_CONFIRM_RULE[e.poiTf];
           }
         } else if(g === "bias"){ var tf = btn.dataset.tf; s.bias[tf] = s.bias[tf] === v ? "" : v; }
         else if(g === "pool"){ var sl = s.liq[btn.dataset.slot], j = sl.pools.indexOf(v); if(j === -1) sl.pools.push(v); else sl.pools.splice(j, 1); }
         else if(SESSION_ONE[g]) s[g] = s[g] === v ? "" : v;
         touch(s); rerender(); return;
+      }
+      if(act === "addstep" || act === "delstep"){
+        var sx = rec(), ex = entryAt(sx, +btn.dataset.e);
+        if(act === "addstep"){
+          ex.steps.push(normalizeSmcStep({ action: "Move SL" }));
+        } else ex.steps.splice(+btn.dataset.st, 1);
+        touch(sx); rerender(); return;
       }
       if(act === "copyprev"){
         var p = prevSession(), s1 = rec(); if(!p) return;
@@ -2270,7 +2336,13 @@
       }
     });
     $("sm-session").addEventListener("input", function(ev){
-      var t = ev.target, k = t.dataset.k; if(!k) return;
+      var t = ev.target, sk = t.dataset.sk;
+      if(sk){
+        var ss = rec(), st = (entryAt(ss, +t.dataset.e).steps || [])[+t.dataset.st]; if(!st) return;
+        st[sk] = sk === "time" ? t.value.slice(0, 5) : num(t.value.replace(",", "."));
+        touch(ss); refreshCalc(); statsSoon(); return;
+      }
+      var k = t.dataset.k; if(!k) return;
       var s = rec();
       if(k === "liqPrice"){ s.liq[t.dataset.slot].price = num(t.value.replace(",", ".")); touch(s); return; }
       var val = NUM_KEYS[k] ? num(t.value.replace(",", ".")) : t.value;
@@ -2280,7 +2352,13 @@
     });
     // Tidy a typed time ("1652" → "16:52") when leaving the field.
     $("sm-session").addEventListener("change", function(ev){
-      var t = ev.target; if(t.dataset.k !== "time") return;
+      var t = ev.target;
+      if(t.dataset.sk === "time"){
+        var s0 = find(curDate, curSess), e0 = s0 && s0.entries[+t.dataset.e], st0 = e0 && e0.steps[+t.dataset.st];
+        var td = sbTime(t.value); if(st0 && td){ st0.time = td; t.value = td; touch(s0); }
+        return;
+      }
+      if(t.dataset.k !== "time") return;
       var s = find(curDate, curSess); if(!s) return;
       var e = s.entries[+t.dataset.e]; if(!e) return;
       var tidy = sbTime(t.value); if(tidy && tidy !== e.time){ e.time = tidy; t.value = tidy; touch(s); refreshCalc(); }
@@ -2318,8 +2396,9 @@
     function summary(rows){
       var rs = rows.map(function(r){ return r.c.r; }).filter(function(v){ return v !== null; });
       var mf = rows.map(function(r){ return r.e.mfe; }).filter(function(v){ return v !== null; });
-      var tp = rows.filter(function(r){ return r.e.result === "TP"; }).length, sl = rows.filter(function(r){ return r.e.result === "SL"; }).length;
-      return { n: rows.length, tp: tp, sl: sl, be: rows.filter(function(r){ return r.e.result === "BE"; }).length,
+      // Win / loss by the R actually made (a trailed SL in profit is a win).
+      var tp = rows.filter(function(r){ return r.c.r > 0; }).length, sl = rows.filter(function(r){ return r.c.r < 0; }).length;
+      return { n: rows.length, tp: tp, sl: sl, be: rows.filter(function(r){ return r.c.r === 0; }).length,
         win: tp + sl ? tp / (tp + sl) : null, avgR: rs.length ? mean(rs) : null, totR: rs.length ? sum(rs) : null, mfe: mf.length ? mean(mf) : null };
     }
     function table(title, rows, keyFn, order){
@@ -2334,6 +2413,22 @@
           return "<tr><td>" + escapeHtml(k) + "</td><td>" + s.n + "</td><td>" + fmtPct(s.win) + "</td>" +
             '<td class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + '</td><td class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</td><td>" + fmtN(s.mfe, 0) + "</td></tr>";
         }).join("") + "</tbody></table></div></div>";
+    }
+    // Every SL move and partial, by reason: how many, and how many pips they locked.
+    function stepsTable(rows){
+      var g = {};
+      rows.forEach(function(r){
+        var sign = r.e.dir === "Sell" ? -1 : 1;
+        r.e.steps.forEach(function(st){
+          var k = (st.action === "Partial close" ? "Partial · " : "SL · ") + (st.reason || "no reason");
+          var x = g[k] || (g[k] = { n: 0, pips: [] }); x.n++;
+          if(st.price !== null && r.e.price !== null) x.pips.push((st.price - r.e.price) * sign / FALLBACK_PIP_SIZE);
+        });
+      });
+      var keys = Object.keys(g).sort(); if(!keys.length) return "";
+      return '<div class="bt-break"><h3>SL moves and partials by reason</h3><div class="mini-scroll"><table class="mini-table"><thead><tr><th></th><th>Times</th><th>Avg pips vs entry</th></tr></thead><tbody>' +
+        keys.map(function(k){ var p = g[k].pips; return "<tr><td>" + escapeHtml(k) + "</td><td>" + g[k].n + "</td><td>" + (p.length ? (mean(p) > 0 ? "+" : "") + Math.round(mean(p)) : "—") + "</td></tr>"; }).join("") +
+        "</tbody></table></div></div>";
     }
     function timeBucket(rel){ return rel === null ? "" : rel < 0 ? "Before the open" : rel < 30 ? "0–30 min" : rel < 60 ? "30–60 min" : rel < 120 ? "1–2 hours" : rel <= 180 ? "2–3 hours" : "After the cut"; }
     function renderStats(){
@@ -2350,13 +2445,20 @@
       $("sm-tiles").innerHTML =
         statCard("smSess", "Sessions tested", String(sessions.length), noSetup.length + " with no setup · " + stopped + " stopped at 2 losses") +
         statCard("smRate", "Setup rate", sessions.length ? fmtPct((sessions.length - noSetup.length) / sessions.length) : "—", "sessions with a trade") +
-        statCard("smN", "Trades", String(s.n), s.tp + " TP · " + s.sl + " SL · " + s.be + " BE") +
-        statCard("smWin", "Win rate", fmtPct(s.win), "TP / (TP + SL)") +
+        statCard("smN", "Trades", String(s.n), s.tp + " won · " + s.sl + " lost · " + s.be + " BE") +
+        statCard("smWin", "Win rate", fmtPct(s.win), "wins / (wins + losses), BE left out") +
         statCard("smAvg", "Avg R per trade", '<span class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + "</span>", "expectancy") +
         statCard("smTot", "Total R", '<span class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</span>") +
         statCard("smPerSess", "Avg R per session", sessions.length && s.totR !== null ? fmtR(s.totR / sessions.length) : "—", "no-setup sessions count as 0") +
         statCard("smRules", "Rule breaks", String(broke.length), broke.length ? fmtR(sb.totR) + " from them · " + fmtR(clean.totR) + " without them" : "outside the window / after 2 losses") +
-        statCard("smMfe", "Avg max pips in favour", fmtN(s.mfe, 0), "held vs your TP");
+        statCard("smMfe", "Avg max pips in favour", fmtN(s.mfe, 0), "held vs your TP") +
+        (function(){
+          var trailed = rows.filter(function(r){ return r.c.trailVsBe !== null; }), cap = rows.map(function(r){ return r.c.captured; }).filter(function(v){ return v !== null; });
+          var managed = rows.filter(function(r){ return r.e.steps.length; }).length;
+          return statCard("smTrail", "Trailing vs BE", trailed.length ? fmtR(sum(trailed.map(function(r){ return r.c.trailVsBe; }))) : "—",
+              trailed.length ? "kept over BE on " + trailed.length + " trailed trade" + (trailed.length === 1 ? "" : "s") : "R the trailed SL kept over sitting at BE") +
+            statCard("smCap", "Share of the move caught", cap.length ? Math.round(mean(cap)) + "%" : "—", managed + " trade" + (managed === 1 ? "" : "s") + " managed (SL moves / partials)");
+        })();
       renderChart(rows);
       var wd = ["Mon", "Tue", "Wed", "Thu", "Fri"];
       var reasons = {};
@@ -2374,8 +2476,14 @@
         table("POI timeframe", rows, function(r){ return r.e.poiTf; }, SM_POI_TFS) +
         table("SMT", rows, function(r){ return r.e.smt.length ? "SMT" : "No SMT"; }, ["SMT", "No SMT"]) +
         table("Confirmation", rows, function(r){ return r.e.confirm; }, SM_CONFIRMS) +
-        table("Confirmation TF vs your POI rule", rows, function(r){ return r.c.ruleOk || (r.c.rule ? "No TF logged" : "No rule (no HTF POI)"); }, ["Followed", "Different", "No TF logged", "No rule (no HTF POI)"]) +
+        table("Confirmation timeframe", rows, function(r){ return r.e.confirmTf; }, SM_CONFIRM_TFS) +
+        table("POI timeframe → confirmation timeframe", rows, function(r){ return r.e.poiTf && r.e.confirmTf ? r.e.poiTf + " → " + r.e.confirmTf : ""; }, (function(){ var o = []; SM_POI_TFS.forEach(function(a){ SM_CONFIRM_TFS.forEach(function(b){ o.push(a + " → " + b); }); }); return o; })()) +
         table("Trade number in the session", rows, function(r){ return ["1st", "2nd", "3rd"][r.c.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
+        table("How the trade ended", rows, function(r){ return r.e.result; }, SM_RESULTS) +
+        table("Management", rows, function(r){ var m = r.c.moves, p = r.c.partR !== null; return m && p ? "SL moved + partials" : m ? "SL moved, no partials" : p ? "Partials only" : "Left alone"; }, ["Left alone", "SL moved, no partials", "Partials only", "SL moved + partials"]) +
+        table("Why the trailed SL was set (trades stopped by it)", rows, function(r){ return r.c.finalReason; }, SM_STEP_REASONS) +
+        table("First SL move at (pips in profit)", rows, function(r){ var p = r.c.firstMovePips; return p === null ? "" : p < 30 ? "Under 30" : p < 50 ? "30–50" : p < 100 ? "50–100" : p < 200 ? "100–200" : "200+"; }, ["Under 30", "30–50", "50–100", "100–200", "200+"]) +
+        stepsTable(rows) +
         table("Rule breaks", rows, function(r){ return r.c.flags.length ? r.c.flags.map(function(f){ return f.charAt(0).toUpperCase() + f.slice(1); }) : "No break"; }, ["No break", "Outside the window", "After the 2-loss stop"]) +
         table("Backtest / live / missed", rows, function(r){ return r.e.taken; }, SB_TAKEN) +
         table("Weekday", rows, function(r){ return wd[parseLocalDate(r.s.date).getDay() - 1]; }, wd) +
@@ -2447,19 +2555,19 @@
     // ----- CSV (one row per trade, plus no-setup sessions) -----
     $("sm-csv").addEventListener("click", function(){
       var head = ["Date", "Day", "Session", "Bias 1D", "Bias 4H", "Bias 1H", "Bias 15M", "Bias call", "Tied", "1st above", "2nd above", "1st below", "2nd below", "HTF FVGs", "Plan", "News",
-        "Result", "No-setup reason", "Trade #", "Time", "Min after open", "This was", "Direction", "With/against bias", "Swept", "POI", "POI TF", "SMT", "SMT TF", "Confirmation", "Confirmation TF", "POI rule",
-        "Grade", "Rubric", "Entry", "SL", "TP", "TP at", "Exit", "Planned R", "R", "Max pips for", "Max pips against", "Rule breaks", "Trade note", "Story"];
+        "Result", "No-setup reason", "Trade #", "Time", "Min after open", "This was", "Direction", "With/against bias", "Swept", "POI", "POI TF", "SMT", "SMT TF", "Confirmation", "Confirmation TF",
+        "Grade", "Rubric", "Entry", "SL", "TP", "TP at", "Exit", "Planned R", "R", "Max pips for", "Max pips against", "Management", "Partials R", "Last SL", "Trail vs BE", "% of move caught", "Rule breaks", "Trade note", "Story"];
       var out = [head];
       function slot(s, k){ var sl = s.liq[k]; return sbSlotText(sl) + (sl.price !== null ? " @ " + sl.price : ""); }
       log().filter(smReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : SM_SESSIONS.indexOf(a.session) - SM_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c = smcCalc(s), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, NAMES[s.session], s.bias["1D"], s.bias["4H"], s.bias["1H"], s.bias["15M"], c.call.call, c.call.mixed ? "yes" : "", slot(s, "a1"), slot(s, "a2"), slot(s, "b1"), slot(s, "b2"), s.fvgs, s.plan, s.news];
-        if(s.noSetup){ out.push(base.concat(["No setup", s.reason], new Array(27).fill(""), [s.story])); return; }
+        if(s.noSetup){ out.push(base.concat(["No setup", s.reason], new Array(31).fill(""), [s.story])); return; }
         s.entries.forEach(function(e, i){
           if(!e.result) return;
           var x = c.list[i];
           out.push(base.concat([e.result, "", x.n + 1, e.time, x.rel, e.taken, e.dir, x.trend + (x.tied ? " (tied)" : ""), e.sweep ? SLOT_LABEL[e.sweep] : "", e.poi, e.poiTf, e.smt.join(" "), e.smtTf,
-            e.confirm, e.confirmTf, x.ruleOk, e.grade, x.rubric ? x.rubric.grade : "", e.price, e.sl, e.tp, e.tpAt, e.exit, x.plannedR, x.r, e.mfe, e.mae, x.flags.join("; "), e.note, i === 0 ? s.story : ""]));
+            e.confirm, e.confirmTf, e.grade, x.rubric ? x.rubric.grade : "", e.price, e.sl, e.tp, e.tpAt, e.exit, x.plannedR, x.r, e.mfe, e.mae, stepsText(e), x.partR, x.lastSl, x.trailVsBe, x.captured, x.flags.join("; "), e.note, i === 0 ? s.story : ""]));
         });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
@@ -3159,7 +3267,7 @@
     return normalizeTrade({ date: s.date, time: sbTime(e.time), session: sessionForEntry(s.date, sbTime(e.time)) || (s.session === "NY" ? "New York" : s.session), pair: pair, direction: e.dir, source: "Own Trade",
       account: validActive() || (settings.accounts && settings.accounts[0] ? settings.accounts[0].id : ""),
       bias: { daily: map[s.bias["1D"]] || "", h4: map[s.bias["4H"]] || "", h1: map[s.bias["1H"]] || "", m15: map[s.bias["15M"]] || "" }, confirmation: conf,
-      entry: e.price, stopLoss: e.sl, closes: [], lesson: e.note || "", grade: e.grade, rr: x.plannedR || null });
+      entry: e.price, stopLoss: e.sl, closes: [], lesson: [e.note, e.steps.length ? "Management: " + stepsText(e) : ""].filter(Boolean).join("\n"), grade: e.grade, rr: x.plannedR || null });
   }
   function openTradeFromSmc(s, e){
     var t = tradeFromSmc(s, e);

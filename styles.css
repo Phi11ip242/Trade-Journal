@@ -1344,7 +1344,6 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sm-chiprow .label{ display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
 .sm-acts{ display: flex; gap: 6px; }
 .ot-entry.sm-broke{ border-color: rgba(255,92,108,.5); }
-.bt-chip.sm-sugg:not(.on){ border-style: dashed; border-color: var(--accent-dim); color: var(--accent); }
 @media (max-width: 760px){
   .sm-grid{ grid-template-columns: minmax(0, 1fr); }
   .sm-tabs{ gap: 6px; }
@@ -1353,3 +1352,10 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
   .sm-top{ grid-template-columns: 1fr; }
   #sm-session{ padding: 10px; }
 }
+.sm-mgmt{ margin-top: 12px; padding: 10px; border: 1px dashed var(--border); border-radius: var(--radius); }
+.sm-step{ padding: 8px 0; border-top: 1px solid var(--border-soft); }
+.sm-step:first-of-type{ border-top: 0; }
+.sm-step-top{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sm-step-top .sm-step-time{ width: 74px; font-variant-numeric: tabular-nums; }
+.sm-step-top .danger{ margin-left: auto; }
+.sm-mgmt .form-actions{ margin-top: 6px; }
