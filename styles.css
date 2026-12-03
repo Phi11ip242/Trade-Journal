@@ -1344,7 +1344,6 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sm-chiprow .label{ display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
 .sm-acts{ display: flex; gap: 6px; }
 .ot-entry.sm-broke{ border-color: rgba(255,92,108,.5); }
-.bt-chip.sm-sugg:not(.on){ border-style: dashed; border-color: var(--accent-dim); color: var(--accent); }
 @media (max-width: 760px){
   .sm-grid{ grid-template-columns: minmax(0, 1fr); }
   .sm-tabs{ gap: 6px; }

@@ -587,8 +587,6 @@
   var SM_CONFIRM_TFS = ["1M", "3M", "5M", "15M"];
   var SM_RESULTS = ["TP", "SL", "BE", "Closed early", "Still open"];
   var SM_TPAT = ["1st above", "2nd above", "1st below", "2nd below", "Other"];
-  // Your entry idea: the POI timeframe sets the confirmation timeframe.
-  var SM_CONFIRM_RULE = { "15M": "5M", "1H": "3M", "4H": "1M", "1D": "1M" };
   function normalizeSmcEntry(e){
     e = e && typeof e === "object" ? e : {};
     return { id: str(e.id) || makeId(), time: str(e.time).slice(0, 5), taken: pickOne(e.taken, SB_TAKEN) || "Backtest", dir: pickOne(e.dir, DIRECTIONS),
@@ -643,8 +641,6 @@
       if(o.rel !== null && (o.rel < -20 || o.rel > 180)) c.flags.push("outside the window");
       if(stopAt !== -1) c.flags.push("after the 2-loss stop");
       if(c.r !== null && c.r < 0 && ++losses === 2) stopAt = k;
-      c.rule = SM_CONFIRM_RULE[e.poiTf] || "";
-      c.ruleOk = !c.rule || !e.confirmTf ? "" : e.confirmTf === c.rule ? "Followed" : "Different";
       if(e.dir && e.price !== null){
         if(e.sl !== null && (e.sl - e.price) * sign > 0) c.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
         else if(e.tp !== null && (e.tp - e.price) * sign < 0) c.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
@@ -2178,7 +2174,6 @@
       bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
       if(e.result) bits.push('Result <strong class="' + rCls(c.r) + '">' + (e.result === "Still open" ? "open" : fmtR(c.r)) + "</strong>");
       var lines = '<div>' + bits.join(" · ") + "</div>";
-      if(c.rule) lines += '<div>Rule: ' + e.poiTf + " POI → <strong>" + c.rule + "</strong> confirmation" + (c.ruleOk === "Followed" ? ' <span class="pos">✓ followed</span>' : c.ruleOk === "Different" ? ' <span class="ot-warn">— you used ' + e.confirmTf + "</span>" : "") + "</div>";
       if(c.rubric) lines += "<div>Rubric says <strong>" + c.rubric.grade + "</strong>" + (c.rubric.miss.length ? " — " + escapeHtml(c.rubric.miss.join(", ")) : "") + (e.grade && e.grade !== c.rubric.grade ? ' <span class="ot-warn">(you picked ' + e.grade + ")</span>" : "") + "</div>";
       if(c.flags.length) lines += '<div class="neg">Rule break: ' + c.flags.join(" and ") + "</div>";
       if(c.warn) lines += '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>";
@@ -2196,7 +2191,7 @@
         '<div class="ot-row"><span class="label">POI · timeframe</span><div class="bt-chips">' + chips("poi", SM_POIS, e.poi, i) + '<span class="ot-sep"></span>' + chips("poiTf", SM_POI_TFS, e.poiTf, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">SMT · timeframe</span><div class="bt-chips">' + chips("smt", SB_SMT_PAIRS, e.smt, i) + '<span class="ot-sep"></span>' + chips("smtTf", SM_SMT_TFS, e.smtTf, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Confirmation · timeframe</span><div class="bt-chips">' + chips("confirm", SM_CONFIRMS, e.confirm, i) + '<span class="ot-sep"></span>' +
-          chips("confirmTf", SM_CONFIRM_TFS, e.confirmTf, i, { cls: function(t){ return c && c.rule === t ? "sm-sugg" : ""; } }) + "</div></div>" +
+          chips("confirmTf", SM_CONFIRM_TFS, e.confirmTf, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Grade</span><div class="bt-chips">' + chips("grade", SB_GRADES, e.grade, i) + "</div></div>" +
         '<div class="ot-prices"><label>Entry ' + inp("price", numVal(e.price), "", i) + "</label><label>SL " + inp("sl", numVal(e.sl), "", i) + "</label><label>TP " + inp("tp", numVal(e.tp), "", i) + "</label></div>" +
         '<div class="ot-row"><span class="label">TP at</span><div class="bt-chips">' + chips("tpAt", SM_TPAT, e.tpAt, i) + "</div></div>" +
@@ -2234,8 +2229,6 @@
           if(g === "smt"){ var k = e.smt.indexOf(v); if(k === -1) e.smt.push(v); else e.smt.splice(k, 1); }
           else if(ENTRY_ONE[g]){
             e[g] = e[g] === v ? (g === "taken" ? "Backtest" : "") : v;
-            // Suggest the confirmation timeframe from the POI timeframe.
-            if(g === "poiTf" && e.poiTf && !e.confirmTf && SM_CONFIRM_RULE[e.poiTf]) e.confirmTf = SM_CONFIRM_RULE[e.poiTf];
           }
         } else if(g === "bias"){ var tf = btn.dataset.tf; s.bias[tf] = s.bias[tf] === v ? "" : v; }
         else if(g === "pool"){ var sl = s.liq[btn.dataset.slot], j = sl.pools.indexOf(v); if(j === -1) sl.pools.push(v); else sl.pools.splice(j, 1); }
@@ -2374,7 +2367,8 @@
         table("POI timeframe", rows, function(r){ return r.e.poiTf; }, SM_POI_TFS) +
         table("SMT", rows, function(r){ return r.e.smt.length ? "SMT" : "No SMT"; }, ["SMT", "No SMT"]) +
         table("Confirmation", rows, function(r){ return r.e.confirm; }, SM_CONFIRMS) +
-        table("Confirmation TF vs your POI rule", rows, function(r){ return r.c.ruleOk || (r.c.rule ? "No TF logged" : "No rule (no HTF POI)"); }, ["Followed", "Different", "No TF logged", "No rule (no HTF POI)"]) +
+        table("Confirmation timeframe", rows, function(r){ return r.e.confirmTf; }, SM_CONFIRM_TFS) +
+        table("POI timeframe → confirmation timeframe", rows, function(r){ return r.e.poiTf && r.e.confirmTf ? r.e.poiTf + " → " + r.e.confirmTf : ""; }, (function(){ var o = []; SM_POI_TFS.forEach(function(a){ SM_CONFIRM_TFS.forEach(function(b){ o.push(a + " → " + b); }); }); return o; })()) +
         table("Trade number in the session", rows, function(r){ return ["1st", "2nd", "3rd"][r.c.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
         table("Rule breaks", rows, function(r){ return r.c.flags.length ? r.c.flags.map(function(f){ return f.charAt(0).toUpperCase() + f.slice(1); }) : "No break"; }, ["No break", "Outside the window", "After the 2-loss stop"]) +
         table("Backtest / live / missed", rows, function(r){ return r.e.taken; }, SB_TAKEN) +
@@ -2447,19 +2441,19 @@
     // ----- CSV (one row per trade, plus no-setup sessions) -----
     $("sm-csv").addEventListener("click", function(){
       var head = ["Date", "Day", "Session", "Bias 1D", "Bias 4H", "Bias 1H", "Bias 15M", "Bias call", "Tied", "1st above", "2nd above", "1st below", "2nd below", "HTF FVGs", "Plan", "News",
-        "Result", "No-setup reason", "Trade #", "Time", "Min after open", "This was", "Direction", "With/against bias", "Swept", "POI", "POI TF", "SMT", "SMT TF", "Confirmation", "Confirmation TF", "POI rule",
+        "Result", "No-setup reason", "Trade #", "Time", "Min after open", "This was", "Direction", "With/against bias", "Swept", "POI", "POI TF", "SMT", "SMT TF", "Confirmation", "Confirmation TF",
         "Grade", "Rubric", "Entry", "SL", "TP", "TP at", "Exit", "Planned R", "R", "Max pips for", "Max pips against", "Rule breaks", "Trade note", "Story"];
       var out = [head];
       function slot(s, k){ var sl = s.liq[k]; return sbSlotText(sl) + (sl.price !== null ? " @ " + sl.price : ""); }
       log().filter(smReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : SM_SESSIONS.indexOf(a.session) - SM_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c = smcCalc(s), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, NAMES[s.session], s.bias["1D"], s.bias["4H"], s.bias["1H"], s.bias["15M"], c.call.call, c.call.mixed ? "yes" : "", slot(s, "a1"), slot(s, "a2"), slot(s, "b1"), slot(s, "b2"), s.fvgs, s.plan, s.news];
-        if(s.noSetup){ out.push(base.concat(["No setup", s.reason], new Array(27).fill(""), [s.story])); return; }
+        if(s.noSetup){ out.push(base.concat(["No setup", s.reason], new Array(26).fill(""), [s.story])); return; }
         s.entries.forEach(function(e, i){
           if(!e.result) return;
           var x = c.list[i];
           out.push(base.concat([e.result, "", x.n + 1, e.time, x.rel, e.taken, e.dir, x.trend + (x.tied ? " (tied)" : ""), e.sweep ? SLOT_LABEL[e.sweep] : "", e.poi, e.poiTf, e.smt.join(" "), e.smtTf,
-            e.confirm, e.confirmTf, x.ruleOk, e.grade, x.rubric ? x.rubric.grade : "", e.price, e.sl, e.tp, e.tpAt, e.exit, x.plannedR, x.r, e.mfe, e.mae, x.flags.join("; "), e.note, i === 0 ? s.story : ""]));
+            e.confirm, e.confirmTf, e.grade, x.rubric ? x.rubric.grade : "", e.price, e.sl, e.tp, e.tpAt, e.exit, x.plannedR, x.r, e.mfe, e.mae, x.flags.join("; "), e.note, i === 0 ? s.story : ""]));
         });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
