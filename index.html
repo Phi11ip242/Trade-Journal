@@ -51,6 +51,7 @@
     <button id="tab-new" type="button" data-view="new">+ Log Trade</button>
     <button id="tab-list" type="button" data-view="list" class="active">Trade Log</button>
     <button id="tab-backtest" type="button" data-view="backtest">Backtest</button>
+    <button id="tab-orb" type="button" data-view="orb">ORB Tester</button>
     <button id="tab-dash" type="button" data-view="dash">Dashboard</button>
     <button id="tab-sizing" type="button" data-view="sizing">Position Sizing</button>
     <button id="tab-review" type="button" data-view="review">Day Review</button>
@@ -1132,6 +1133,50 @@
       <h2 class="form-title">Days</h2>
       <div class="rv-list" id="rv-list"></div>
     </div>
+  </section>
+
+  <!-- ============ ORB TESTER VIEW ============ -->
+  <section id="view-orb" class="view hidden">
+    <div class="panel">
+      <div class="week-bar">
+        <button type="button" class="ghost small" id="ot-prev" aria-label="Previous weekday">&lsaquo;</button>
+        <div class="week-range" id="ot-date-label"></div>
+        <button type="button" class="ghost small" id="ot-next" aria-label="Next weekday">&rsaquo;</button>
+        <div class="week-export">
+          <input type="date" id="ot-date" aria-label="Pick a day">
+          <button type="button" class="ghost small" id="ot-resume">Next day to test</button>
+        </div>
+      </div>
+      <div class="hint">Replay each open. When the first 15-minute candle closes, type its high and low and the context, set the grade, <em>then</em> press play and log what happened. Every change saves.</div>
+      <div class="ot-closed" id="ot-closed" hidden></div>
+      <div class="ot-sessions" id="ot-sessions"></div>
+    </div>
+
+    <div class="panel">
+      <div class="rv-rules-head"><h2 class="form-title">ORB stats</h2><div class="ot-filter bt-chips" id="ot-filter"></div></div>
+      <div class="stats-grid" id="ot-tiles"></div>
+      <div class="equity-chart ot-chart field-gap" id="ot-chart"></div>
+      <div class="bt-breakdowns field-gap" id="ot-breakdowns"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="ot-csv">Download CSV</button></div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">Days tested</h2>
+      <div class="rv-list" id="ot-days"></div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">Test ideas</h2>
+      <div class="hint">Anything you notice that you want to test. Give it a status and come back to it once there are enough trades.</div>
+      <div id="ot-ideas"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="ot-idea-add">+ Add an idea</button></div>
+    </div>
+
+    <details class="panel ot-rules-panel">
+      <summary>ORB rules v1</summary>
+      <div id="ot-rules"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="ot-rules-edit">Edit rules</button></div>
+    </details>
   </section>
 
   <!-- ============ WEEKLY REVIEW VIEW ============ -->

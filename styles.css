@@ -1258,3 +1258,64 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
   .rv-edit-row{ flex-wrap: wrap; }
   .rv-edit-row .rv-ed-t{ flex-basis: 100%; }
 }
+
+/* ---------- ORB Tester ---------- */
+#ot-date{ width: auto; }
+.ot-closed{ margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid rgba(255,176,32,.45); background: rgba(255,176,32,.08); font-size: 14px; }
+.ot-sessions{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 14px; align-items: start; }
+.ot-card{ border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); padding: 12px; min-width: 0; }
+.ot-head{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.ot-head strong{ font-size: 16px; }
+.ot-times{ color: var(--text-dim); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ot-step{ margin: 14px 0 6px; font-size: 12px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .4px; }
+.ot-step .hint{ text-transform: none; letter-spacing: 0; font-weight: 400; }
+.ot-row{ margin-top: 8px; }
+.ot-row > .label{ display: block; font-size: 12.5px; color: var(--text-dim); margin-bottom: 4px; }
+.ot-box, .ot-prices{ display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; margin-top: 6px; }
+.ot-box label, .ot-prices label{ display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-dim); }
+.ot-box input, .ot-prices input{ width: 100%; font-variant-numeric: tabular-nums; }
+.ot-box .ot-calc{ grid-column: 1 / -1; }
+.ot-calc{ margin-top: 8px; font-size: 13px; color: var(--text-dim); line-height: 1.6; }
+.ot-calc strong{ color: var(--text); }
+.ot-calc strong.pos{ color: var(--green); } .ot-calc strong.neg{ color: var(--red); }
+.ot-warn{ color: #ffb020; }
+.ot-entry{ margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.ot-entry-head{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ot-sep{ width: 10px; }
+.bt-chip.ot-buy.on{ background: rgba(53,208,127,.16); border-color: var(--green); color: var(--green); }
+.bt-chip.ot-sell.on{ background: rgba(255,92,108,.16); border-color: var(--red); color: var(--red); }
+.bt-chip.ot-tp.on{ background: rgba(53,208,127,.16); border-color: var(--green); color: var(--green); }
+.bt-chip.ot-sl.on{ background: rgba(255,92,108,.16); border-color: var(--red); color: var(--red); }
+.bt-chip.ot-be.on{ background: rgba(255,176,32,.16); border-color: #ffb020; color: #ffb020; }
+.ot-notes textarea{ width: 100%; }
+.ot-card .form-actions{ margin-top: 10px; }
+.rv-pill.ot-none{ color: var(--text-dim); background: rgba(154,154,166,.12); }
+.ot-chart:empty{ display: none; }
+.ot-li{ grid-template-columns: 130px 1fr 80px; }
+.ot-dparts{ display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; }
+.ot-dm{ color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.ot-dm.pos, .ot-dm.neg{ font-weight: 600; }
+.ot-idea{ display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--border); }
+.ot-idea:first-child{ border-top: 0; }
+.ot-idea-main{ flex: 1 1 auto; min-width: 0; }
+.ot-idea-t{ font-size: 14px; line-height: 1.45; }
+.ot-idea-res{ margin-top: 3px; font-size: 13px; color: var(--accent); }
+.ot-idea-side{ display: flex; gap: 6px; align-items: center; flex: 0 0 auto; }
+.ot-idea-side select{ width: auto; }
+.ot-idea.editing{ flex-direction: column; align-items: stretch; }
+.ot-idea.editing label{ display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--text-dim); }
+.ot-idea.editing textarea, .ot-idea.editing input{ width: 100%; }
+.ot-idea-row{ display: grid; grid-template-columns: 120px 1fr; gap: 8px; }
+.ot-rules-panel summary{ cursor: pointer; font-weight: 700; font-size: 16px; }
+.ot-rules{ margin: 12px 0 0; display: grid; grid-template-columns: 190px 1fr; gap: 8px 14px; font-size: 14px; line-height: 1.5; }
+.ot-rules dt{ font-weight: 700; }
+.ot-rules dd{ margin: 0; color: var(--text-dim); }
+#ot-rules-text{ width: 100%; margin-top: 8px; font-size: 13.5px; line-height: 1.5; }
+@media (max-width: 1100px){ .ot-sessions{ grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px){
+  .ot-li{ grid-template-columns: 1fr auto; }
+  .ot-dparts{ grid-column: 1 / -1; order: 3; }
+  .ot-idea{ flex-direction: column; }
+  .ot-rules{ grid-template-columns: 1fr; gap: 2px; }
+  .ot-rules dd{ margin-bottom: 8px; }
+}

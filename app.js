@@ -253,7 +253,10 @@
       btSessions: [],                     // session backtests: bias, pools, story and the trade (Backtest tab)
       preCheck: null,                     // pre-session checklist (Backtest tab); null = the default below
       reviewRules: null,                  // end-of-day review rules (Day Review tab); null = REVIEW_RULES_DEFAULT
-      dayReviews: []                      // one end-of-day review per trading day
+      dayReviews: [],                     // one end-of-day review per trading day
+      orbLog: [],                         // ORB Tester: one record per date + session
+      orbIdeas: null,                     // ORB Tester test ideas; null = the starter list
+      orbRules: null                      // ORB Tester rules; null = ORB rules v1
     };
   }
 
@@ -791,6 +794,9 @@
     d.preCheck = normalizePreCheck(s.preCheck);
     d.reviewRules = normalizeReviewRules(s.reviewRules);
     d.dayReviews = normalizeDayReviews(s.dayReviews);
+    d.orbLog = normalizeOrbLog(s.orbLog);
+    d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
+    d.orbRules = normalizeOrbRules(s.orbRules);
     var book = normalizeBook(s.psychology);
     if(book) d.psychology = book;
     d.psychReadAt = /^\d{4}-\d{2}-\d{2}$/.test(str(s.psychReadAt)) ? str(s.psychReadAt) : "";
@@ -5214,6 +5220,583 @@
     }
     rvBadgeHook = updateBadge;
     renderers.review = render;
+  })();
+
+  // ---------- ORB Tester ----------
+  // Replay tester for the 15-minute opening range at the three opens (Asia,
+  // London, NYSE) — the same fields as the ORB Backtest sheet. Per session:
+  // the box (high/low → midline, range, size) and the context; then each entry.
+  // Planned R, R, price vs the midline and with/against the pre-open trend work
+  // themselves out. Stored in settings.orbLog (one record per date + session),
+  // settings.orbIdeas and settings.orbRules (null = the starter versions).
+  var OT_SESSIONS = ["Asia", "London", "NY"];
+  var OT_TREND = ["Up", "Down", "Range"];
+  var OT_BREAK = ["High", "Low", "None"];
+  var OT_NEWS = ["None", "Red folder"];
+  var OT_REASONS = ["No break", "Chopped inside range", "No pattern", "Against my bias", "News", "Range too big", "Other"];
+  var OT_SETUPS = ["Breakout continuation", "Break & retest (BNR)", "Three-bar", "Structure break", "Failed move (break-back)", "Midline reject", "Midline reclaim"];
+  var OT_TF = ["1M", "2M", "5M", "15M"];
+  var OT_SLAT = ["Other side of range", "Midline", "Three-bar candle 2", "Structure", "Fixed"];
+  var OT_TARGET = ["Midline", "Range high/low", "Next structure", "Fixed 2R", "Trailed"];
+  var OT_RESULT = ["TP", "SL", "BE", "Closed early"];
+  var OT_SILVER = ["Broke same way", "Lagged", "Not checked"];
+  var OT_DAYTYPE = ["Trend", "Range / chop", "V reversal"];
+  var OT_GRADES = ["A+", "A", "B"];
+  var OT_SIZES = ["<60", "60–100", "100–150", "150+"];
+  var OT_STATUS = ["Watching", "Testing", "Kept", "Dropped", "Known"];
+  var OT_DAYS_OFF = {
+    "2026-01-01": "New Year — market closed", "2026-04-03": "Good Friday — market closed", "2026-12-25": "Christmas — market closed",
+    "2026-01-19": "US holiday — NY thin", "2026-02-16": "US holiday — NY thin", "2026-05-25": "US holiday — NY thin",
+    "2026-06-19": "US holiday — NY thin", "2026-07-03": "US holiday — NY thin", "2026-09-07": "US holiday — NY thin",
+    "2026-11-26": "US Thanksgiving — NY thin", "2026-12-28": "UK holiday — London thin"
+  };
+  var OT_IDEAS_DEFAULT = [
+    ["Max: above the midline = bullish, below = bearish", "'Price vs midline' is set from the entry price — compare the two rows in the stats", "Watching"],
+    ["Max: \"nothing more bullish than a failed bearish move\" — break out, then close back inside through the midline = trade the other way", "Setup = Failed move (break-back)", "Watching"],
+    ["Max: three-bar after the break — enter on the break of bar 2, stop beyond bar 2", "Setup = Three-bar, SL placed at = Three-bar candle 2", "Watching"],
+    ["Max: take out the last lower high / higher low before the open = trend flips", "Trend before open + Setup = Structure break", "Watching"],
+    ["Max: Fridays give the cleanest trend days", "Compare R by weekday once there are 50+ trades", "Watching"],
+    ["Our data: gold breaking while silver lags looked better than both breaking together", "Silver on every session", "Watching"],
+    ["Our data: fading the opening-range high/low lost in both 2025 and 2026", "If you take a fade, tag it Midline reject / Failed move and compare", "Known"],
+    ["Our data: narrower ranges did better (60–100 pips best in one version)", "Range size is filled in automatically", "Watching"]
+  ];
+  var OT_RULES_DEFAULT = [
+    ["Sessions (SAST)", "Asia 03:00, London 09:00, NY 16:30 — the ORB is the first 15-min candle (wicks included); trade until 3 hours after the open. While the US is on summer time (mid-March to early November) everything is an hour earlier — the tester shows the right times for the day."],
+    ["Before the open", "Mark the last lower high (if trending down) or higher low (if trending up) before the open, on 1M/5M. That is your structure level. Note the trend before the open."],
+    ["The box", "ORB high, ORB low and the midline (half-way). Type high and low — midline and range size fill in themselves."],
+    ["Bias", "Above the midline = bullish, below = bearish. A break of the ORB high/low = trending that way. Taking out the pre-open structure level = the old trend is broken."],
+    ["Setups", "Breakout continuation · Break & retest (BNR) of the ORB edge · Three-bar · Structure break · Failed move (breaks out, closes back inside through the midline → trade the other way) · Midline reject / reclaim."],
+    ["Three-bar", "Bar 1 trends, bar 2 pauses, bar 3 breaks bar 2 → enter on the break of bar 2, stop just beyond bar 2."],
+    ["Break & retest", "Price breaks a level (ORB edge, midline, structure), comes back to it and rejects → enter on the rejection candle; stop beyond the retest wick."],
+    ["Targets", "Next level: midline → ORB high/low → next structure — or a fixed 2R. Always log Max R for, so we can compare later."],
+    ["Entries per session", "Max is one-and-done: the 'By entry number' table shows whether 2nd entries add or give back. Add as many entries as you take."],
+    ["Grade (BEFORE the result)", "A+ = break with the pre-open trend + clean pattern (three-bar or BNR) + room to the next level ≥ 2R. A = clean pattern. B = anything forced."],
+    ["Notes", "Anything you notice that you want to test → Test ideas. Change rules only between blocks of ~30 trades, one at a time."]
+  ];
+  function otPick(list, v){ return list.indexOf(v) === -1 ? "" : v; }
+  function otTime(v){ var m = /^(\d{1,2}):?(\d{2})$/.exec(str(v).trim()); return m && +m[1] < 24 && +m[2] < 60 ? (m[1].length === 1 ? "0" : "") + m[1] + ":" + m[2] : ""; }
+  function normalizeOrbEntry(e){
+    e = e && typeof e === "object" ? e : {};
+    return { id: str(e.id) || makeId(), dir: otPick(DIRECTIONS, e.dir), setup: otPick(OT_SETUPS, e.setup), tf: otPick(OT_TF, e.tf),
+      time: str(e.time).slice(0, 5), price: num(e.price), sl: num(e.sl), tp: num(e.tp),
+      slAt: otPick(OT_SLAT, e.slAt), target: otPick(OT_TARGET, e.target), result: otPick(OT_RESULT, e.result), exit: num(e.exit),
+      maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), grade: otPick(OT_GRADES, e.grade) };
+  }
+  function normalizeOrbSession(s){
+    s = s && typeof s === "object" ? s : {};
+    return { id: str(s.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : "", session: otPick(OT_SESSIONS, s.session),
+      high: num(s.high), low: num(s.low), trend: otPick(OT_TREND, s.trend), firstBreak: otPick(OT_BREAK, s.firstBreak), news: otPick(OT_NEWS, s.news),
+      noSetup: s.noSetup === true, reason: otPick(OT_REASONS, s.reason),
+      entries: Array.isArray(s.entries) ? s.entries.map(normalizeOrbEntry) : [],
+      silver: otPick(OT_SILVER, s.silver), dayType: otPick(OT_DAYTYPE, s.dayType), notes: str(s.notes), updatedAt: num(s.updatedAt) || 0 };
+  }
+  // One record per date + session (the newest wins).
+  function normalizeOrbLog(v){
+    if(!Array.isArray(v)) return [];
+    var by = {};
+    v.map(normalizeOrbSession).filter(function(s){ return s.date && s.session; }).forEach(function(s){
+      var k = s.date + "|" + s.session;
+      if(!by[k] || s.updatedAt >= by[k].updatedAt) by[k] = s;
+    });
+    return Object.keys(by).sort().map(function(k){ return by[k]; });
+  }
+  function otDefaultIdeas(){
+    return OT_IDEAS_DEFAULT.map(function(x, i){ return { id: "seed-" + i, date: "2026-12-03", idea: x[0], how: x[1], status: x[2], trades: "", result: "" }; });
+  }
+  function normalizeOrbIdeas(v){
+    if(!Array.isArray(v)) return null;
+    return v.filter(function(x){ return x && typeof x === "object"; }).map(function(x){
+      return { id: str(x.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(x.date)) ? str(x.date) : todayStr(), idea: str(x.idea), how: str(x.how),
+        status: otPick(OT_STATUS, x.status) || "Watching", trades: str(x.trades), result: str(x.result) };
+    });
+  }
+  function normalizeOrbRules(v){
+    if(!Array.isArray(v)) return null;
+    return v.filter(function(x){ return Array.isArray(x) && (str(x[0]).trim() || str(x[1]).trim()); }).map(function(x){ return [str(x[0]).trim(), str(x[1]).trim()]; });
+  }
+  function otSizeOf(p){ return p === null ? "" : p < 60 ? "<60" : p < 100 ? "60–100" : p < 150 ? "100–150" : "150+"; }
+  // Everything that works itself out for one entry of a session.
+  function orbCalc(s, e, pip){
+    pip = pip || FALLBACK_PIP_SIZE;
+    var box = s.high !== null && s.low !== null && s.high > s.low;
+    var mid = box ? (s.high + s.low) / 2 : null, rangePips = box ? (s.high - s.low) / pip : null;
+    var out = { mid: mid, rangePips: rangePips, size: otSizeOf(rangePips), risk: null, plannedR: null, r: null, vsMid: "", withTrend: "", withBreak: "", warn: "" };
+    if(!e) return out;
+    var sign = e.dir === "Sell" ? -1 : 1;
+    if(e.price !== null && e.sl !== null && e.price !== e.sl) out.risk = Math.abs(e.price - e.sl);
+    if(out.risk && e.tp !== null) out.plannedR = Math.round(Math.abs(e.tp - e.price) / out.risk * 100) / 100;
+    if(e.result === "TP") out.r = out.plannedR;
+    else if(e.result === "SL") out.r = -1;
+    else if(e.result === "BE") out.r = 0;
+    else if(e.result === "Closed early" && out.risk && e.exit !== null) out.r = Math.round((e.exit - e.price) * sign / out.risk * 100) / 100;
+    if(mid !== null && e.price !== null) out.vsMid = e.price >= mid ? "Above" : "Below";
+    if(s.trend && e.dir) out.withTrend = s.trend === "Range" ? "Range" : (s.trend === "Up") === (e.dir === "Buy") ? "With" : "Against";
+    if(s.firstBreak && e.dir) out.withBreak = s.firstBreak === "None" ? "No break" : (s.firstBreak === "High") === (e.dir === "Buy") ? "With the break" : "Against the break";
+    if(e.dir && e.price !== null){
+      if(e.sl !== null && (e.sl - e.price) * sign > 0) out.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
+      else if(e.tp !== null && (e.tp - e.price) * sign < 0) out.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
+    }
+    return out;
+  }
+  function otEntryUsed(e){ return !!(e.dir || e.setup || e.tf || e.time || e.price !== null || e.sl !== null || e.tp !== null || e.slAt || e.target || e.result || e.exit !== null || e.maxFor !== null || e.maxAgainst !== null || e.grade); }
+  function otReviewed(s){ return s.noSetup || s.entries.some(function(e){ return e.result; }); }
+
+  (function(){
+    function $(id){ return document.getElementById(id); }
+    var view = $("view-orb"); if(!view) return;
+    var curDate = "", filter = "", armed = "", ideaEdit = null, rulesEdit = false;
+
+    function log(){ return settings.orbLog || (settings.orbLog = []); }
+    function ideas(){ return settings.orbIdeas || otDefaultIdeas(); }
+    function rules(){ return settings.orbRules || OT_RULES_DEFAULT; }
+    function pip(){ var p = (settings.pairs || []).filter(function(x){ return x.pair === "XAUUSD"; })[0]; return p && p.pipSize > 0 ? p.pipSize : FALLBACK_PIP_SIZE; }
+    function find(date, sess){ return log().filter(function(s){ return s.date === date && s.session === sess; })[0] || null; }
+    function rec(sess){
+      var s = find(curDate, sess);
+      if(!s){ s = normalizeOrbSession({ date: curDate, session: sess }); settings.orbLog = log().concat([s]); }
+      return s;
+    }
+    function touch(s){ s.updatedAt = Date.now(); saveSettings(); }
+    function isWeekday(date){ var d = parseLocalDate(date).getDay(); return d > 0 && d < 6; }
+    function shift(date, n){ var d = parseLocalDate(date); do { d.setDate(d.getDate() + n); } while(d.getDay() === 0 || d.getDay() === 6); return fmtDateLocal(d); }
+    function dayLabel(date){ var d = parseLocalDate(date); return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()] + " " + d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear(); }
+    function hm(min){ min = (min + 1440) % 1440; var h = Math.floor(min / 60), m = min % 60; return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m; }
+    function times(date){
+      var o = opensOn(date);
+      return { Asia: o[0].min, London: o[1].min, NY: o[2].min };
+    }
+    function fmtN(v, d){ return v === null || v === undefined || !isFinite(v) ? "—" : v.toFixed(d === undefined ? 2 : d); }
+    function fmtR(v){ return v === null || v === undefined ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
+    function rCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
+    function numVal(v){ return v === null ? "" : String(v); }
+    function chips(g, items, sel, e, cls){
+      return items.map(function(it){
+        var on = sel === it;
+        return '<button type="button" class="bt-chip' + (on ? " on" : "") + (cls ? " " + cls(it) : "") + '" aria-pressed="' + on + '" data-g="' + g + '"' +
+          (e === undefined ? "" : ' data-e="' + e + '"') + ' data-v="' + escapeHtml(it) + '">' + escapeHtml(it) + "</button>";
+      }).join("");
+    }
+    function inp(k, val, ph, e, mode){
+      return '<input type="text" inputmode="' + (mode || "decimal") + '" data-k="' + k + '"' + (e === undefined ? "" : ' data-e="' + e + '"') +
+        ' value="' + escapeHtml(val) + '" placeholder="' + escapeHtml(ph || "") + '">';
+    }
+    function resultCls(it){ return it === "TP" ? "ot-tp" : it === "SL" ? "ot-sl" : it === "BE" ? "ot-be" : ""; }
+
+    // ----- one session card -----
+    function sessionSummary(s){
+      if(!s || !otReviewed(s)) return s && (s.high !== null || s.entries.some(otEntryUsed)) ? '<span class="rv-pill todo">In progress</span>' : '<span class="rv-pill ot-none">Not tested</span>';
+      if(s.noSetup) return '<span class="rv-pill ot-none">No setup' + (s.reason ? " · " + escapeHtml(s.reason) : "") + "</span>";
+      var rs = s.entries.map(function(e){ return orbCalc(s, e, pip()).r; }).filter(function(r){ return r !== null; });
+      var tot = rs.length ? sum(rs) : null, n = s.entries.filter(function(e){ return e.result; }).length;
+      return '<span class="rv-pill ' + (tot > 0 ? "ok" : tot < 0 ? "bad" : "ot-none") + '">' + n + " trade" + (n === 1 ? "" : "s") + " · " + fmtR(tot) + "</span>";
+    }
+    function cardHtml(sess){
+      var s = find(curDate, sess) || normalizeOrbSession({ date: curDate, session: sess });
+      var t = times(curDate)[sess], c0 = orbCalc(s, null, pip());
+      var name = sess === "NY" ? "New York" : sess;
+      var entries = s.entries.length ? s.entries : [normalizeOrbEntry({})];
+      var h = '<div class="ot-card" data-s="' + sess + '">' +
+        '<div class="ot-head"><div><strong>' + name + '</strong> <span class="ot-times">ORB ' + hm(t) + "–" + hm(t + 15) + " · trade to " + hm(t + 180) + "</span></div>" +
+        '<div data-sum>' + sessionSummary(find(curDate, sess)) + "</div></div>" +
+        '<div class="ot-step">1 · The box <span class="hint">(first 15-min candle, wicks included)</span></div>' +
+        '<div class="ot-box">' +
+          '<label>ORB high ' + inp("high", numVal(s.high), "e.g. 2652.40") + "</label>" +
+          '<label>ORB low ' + inp("low", numVal(s.low), "e.g. 2644.10") + "</label>" +
+          '<div class="ot-calc" data-calc="box">' + boxText(c0) + "</div>" +
+        "</div>" +
+        '<div class="ot-step">2 · Context before the trade</div>' +
+        '<div class="ot-row"><span class="label">Trend before open</span><div class="bt-chips">' + chips("trend", OT_TREND, s.trend) + "</div></div>" +
+        '<div class="ot-row"><span class="label">First break</span><div class="bt-chips">' + chips("firstBreak", OT_BREAK, s.firstBreak) + "</div></div>" +
+        '<div class="ot-row"><span class="label">News</span><div class="bt-chips">' + chips("news", OT_NEWS, s.news) + "</div></div>" +
+        '<div class="ot-step">3 · What happened</div>' +
+        '<div class="ot-row"><div class="bt-chips">' +
+          '<button type="button" class="bt-chip' + (!s.noSetup ? " on" : "") + '" data-act="trade">Took a trade</button>' +
+          '<button type="button" class="bt-chip' + (s.noSetup ? " on" : "") + '" data-act="nosetup">No setup</button></div></div>';
+      if(s.noSetup){
+        h += '<div class="ot-row"><span class="label">Why no setup</span><div class="bt-chips">' + chips("reason", OT_REASONS, s.reason) + "</div></div>";
+      } else {
+        h += entries.map(function(e, i){ return entryBlock(s, e, i); }).join("") +
+          '<div class="form-actions"><button type="button" class="ghost small" data-act="add">+ Add another entry</button></div>';
+      }
+      h += '<div class="ot-step">4 · After the session</div>' +
+        '<div class="ot-row"><span class="label">Silver</span><div class="bt-chips">' + chips("silver", OT_SILVER, s.silver) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Day type</span><div class="bt-chips">' + chips("dayType", OT_DAYTYPE, s.dayType) + "</div></div>" +
+        '<div class="ot-row ot-notes"><textarea data-k="notes" rows="2" placeholder="Notes — anything about this session">' + escapeHtml(s.notes) + "</textarea></div>" +
+        (find(curDate, sess) ? '<div class="form-actions"><button type="button" class="ghost small danger" data-act="clear">' + (armed === "clear|" + sess ? "Tap again to clear this session" : "Clear session") + "</button></div>" : "") +
+        "</div>";
+      return h;
+    }
+    function boxText(c){
+      return c.mid === null ? '<span class="hint">Midline and range fill in from the high and low</span>' :
+        "Midline <strong>" + fmtN(c.mid) + "</strong> · Range <strong>" + fmtN(c.rangePips, 0) + " pips</strong> · Size <strong>" + escapeHtml(c.size) + "</strong>";
+    }
+    function entryCalcText(s, e){
+      var c = orbCalc(s, e, pip()), bits = [];
+      if(c.vsMid) bits.push("Price vs midline <strong>" + c.vsMid + "</strong>");
+      if(c.withTrend) bits.push("Pre-open trend <strong>" + c.withTrend + "</strong>");
+      if(c.withBreak) bits.push("First break <strong>" + c.withBreak.replace(" the break", "").replace("No break", "none") + "</strong>");
+      if(c.risk) bits.push("Risk <strong>" + fmtN(c.risk / pip(), 0) + " pips</strong>");
+      bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
+      if(e.result) bits.push('Result <strong class="' + rCls(c.r) + '">' + fmtR(c.r) + "</strong>");
+      return bits.join(" · ") + (c.warn ? '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>" : "");
+    }
+    function entryBlock(s, e, i){
+      var label = (["1st", "2nd", "3rd"][i] || (i + 1) + "th") + " entry";
+      return '<div class="ot-entry" data-e="' + i + '">' +
+        '<div class="ot-entry-head"><strong>' + label + "</strong>" +
+          (i > 0 || s.entries.length > 1 ? '<button type="button" class="ghost small danger" data-act="del" data-e="' + i + '">' + (armed === "del|" + s.session + "|" + i ? "Tap again to remove" : "Remove") + "</button>" : "") + "</div>" +
+        '<div class="ot-row"><span class="label">Grade <span class="hint">— before you press play</span></span><div class="bt-chips">' + chips("grade", OT_GRADES, e.grade, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Setup</span><div class="bt-chips">' + chips("setup", OT_SETUPS, e.setup, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Direction · entry TF</span><div class="bt-chips">' + chips("dir", DIRECTIONS, e.dir, i, function(it){ return it === "Buy" ? "ot-buy" : "ot-sell"; }) +
+          '<span class="ot-sep"></span>' + chips("tf", OT_TF, e.tf, i) + "</div></div>" +
+        '<div class="ot-prices">' +
+          "<label>Time " + inp("time", e.time, hm(times(curDate)[s.session] + 22), i, "numeric") + "</label>" +
+          "<label>Entry " + inp("price", numVal(e.price), "", i) + "</label>" +
+          "<label>SL " + inp("sl", numVal(e.sl), "", i) + "</label>" +
+          "<label>TP " + inp("tp", numVal(e.tp), "", i) + "</label>" +
+        "</div>" +
+        '<div class="ot-row"><span class="label">SL placed at</span><div class="bt-chips">' + chips("slAt", OT_SLAT, e.slAt, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Target</span><div class="bt-chips">' + chips("target", OT_TARGET, e.target, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Result</span><div class="bt-chips">' + chips("result", OT_RESULT, e.result, i, resultCls) + "</div></div>" +
+        (e.result === "Closed early" ? '<div class="ot-prices"><label>Exit price ' + inp("exit", numVal(e.exit), "", i) + "</label></div>" : "") +
+        '<div class="ot-prices">' +
+          "<label>Max R for " + inp("maxFor", numVal(e.maxFor), "how far it ran", i) + "</label>" +
+          "<label>Max R against " + inp("maxAgainst", numVal(e.maxAgainst), "worst heat", i) + "</label>" +
+        "</div>" +
+        '<div class="ot-calc" data-calc="e' + i + '">' + entryCalcText(s, e) + "</div>" +
+        "</div>";
+    }
+
+    function renderDay(){
+      $("ot-date").value = curDate;
+      $("ot-date-label").textContent = dayLabel(curDate);
+      var off = OT_DAYS_OFF[curDate] || (!isWeekday(curDate) ? "Weekend — no sessions" : "");
+      $("ot-closed").hidden = !off; $("ot-closed").textContent = off;
+      $("ot-sessions").innerHTML = OT_SESSIONS.map(cardHtml).join("");
+    }
+    function refreshCard(sess){
+      var el = view.querySelector('.ot-card[data-s="' + sess + '"]');
+      if(el) el.outerHTML = cardHtml(sess);
+    }
+    // While typing: only the worked-out bits change, so the field keeps focus.
+    function refreshCalc(sess){
+      var el = view.querySelector('.ot-card[data-s="' + sess + '"]'); if(!el) return;
+      var s = find(curDate, sess); if(!s) return;
+      el.querySelector('[data-calc="box"]').innerHTML = boxText(orbCalc(s, null, pip()));
+      s.entries.forEach(function(e, i){ var c = el.querySelector('[data-calc="e' + i + '"]'); if(c) c.innerHTML = entryCalcText(s, e); });
+      el.querySelector("[data-sum]").innerHTML = sessionSummary(s);
+    }
+
+    function entryAt(s, i){
+      while(s.entries.length <= i) s.entries.push(normalizeOrbEntry({}));
+      return s.entries[i];
+    }
+    var SESSION_CHIPS = { trend: OT_TREND, firstBreak: OT_BREAK, news: OT_NEWS, reason: OT_REASONS, silver: OT_SILVER, dayType: OT_DAYTYPE };
+    var ENTRY_CHIPS = { grade: OT_GRADES, setup: OT_SETUPS, dir: DIRECTIONS, tf: OT_TF, slAt: OT_SLAT, target: OT_TARGET, result: OT_RESULT };
+    var NUM_KEYS = { high: 1, low: 1, price: 1, sl: 1, tp: 1, exit: 1, maxFor: 1, maxAgainst: 1 };
+
+    $("ot-sessions").addEventListener("click", function(ev){
+      var card = ev.target.closest(".ot-card"); if(!card) return;
+      var sess = card.dataset.s, btn = ev.target.closest("button"); if(!btn) return;
+      var act = btn.dataset.act, g = btn.dataset.g;
+      if(act !== "clear" && act !== "del") armed = "";
+      if(g){
+        var s = rec(sess), v = btn.dataset.v;
+        if(btn.dataset.e !== undefined){
+          var e = entryAt(s, +btn.dataset.e);
+          if(ENTRY_CHIPS[g]) e[g] = e[g] === v ? "" : v;
+        } else if(SESSION_CHIPS[g]) s[g] = s[g] === v ? "" : v;
+        touch(s); refreshCard(sess); renderStats(); return;
+      }
+      if(act === "nosetup" || act === "trade"){
+        var s2 = rec(sess); s2.noSetup = act === "nosetup"; touch(s2); refreshCard(sess); renderStats(); return;
+      }
+      if(act === "add"){
+        var s3 = rec(sess); entryAt(s3, Math.max(1, s3.entries.length)); touch(s3); refreshCard(sess); return;
+      }
+      if(act === "del"){
+        var key = "del|" + sess + "|" + btn.dataset.e;
+        if(armed !== key){ armed = key; refreshCard(sess); return; }
+        armed = ""; var s4 = rec(sess); s4.entries.splice(+btn.dataset.e, 1); touch(s4); refreshCard(sess); renderStats(); return;
+      }
+      if(act === "clear"){
+        if(armed !== "clear|" + sess){ armed = "clear|" + sess; refreshCard(sess); return; }
+        armed = ""; settings.orbLog = log().filter(function(x){ return !(x.date === curDate && x.session === sess); });
+        saveSettings(); refreshCard(sess); renderStats(); return;
+      }
+    });
+    $("ot-sessions").addEventListener("input", function(ev){
+      var t = ev.target, k = t.dataset.k; if(!k) return;
+      var card = t.closest(".ot-card"), sess = card.dataset.s, s = rec(sess);
+      var val = NUM_KEYS[k] ? num(t.value.replace(",", ".")) : t.value;
+      if(t.dataset.e !== undefined){
+        var e = entryAt(s, +t.dataset.e);
+        e[k] = k === "time" ? str(val).slice(0, 5) : val;
+      } else s[k] = val;
+      touch(s); refreshCalc(sess); statsSoon();
+    });
+    // Tidy a typed time ("1652" → "16:52") when leaving the field.
+    $("ot-sessions").addEventListener("change", function(ev){
+      var t = ev.target; if(t.dataset.k !== "time") return;
+      var s = find(curDate, t.closest(".ot-card").dataset.s); if(!s) return;
+      var e = s.entries[+t.dataset.e]; if(!e) return;
+      var tidy = otTime(t.value); if(tidy && tidy !== e.time){ e.time = tidy; t.value = tidy; touch(s); }
+    });
+    var statsTimer = null;
+    function statsSoon(){ clearTimeout(statsTimer); statsTimer = setTimeout(renderStats, 500); }
+
+    function go(date){
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return;
+      curDate = date; armed = ""; renderDay(); renderDays();
+    }
+    $("ot-prev").addEventListener("click", function(){ go(shift(curDate, -1)); });
+    $("ot-next").addEventListener("click", function(){ go(shift(curDate, 1)); });
+    $("ot-date").addEventListener("change", function(){ go($("ot-date").value); });
+    function nextToTest(){
+      var done = log().filter(otReviewed).map(function(s){ return s.date; }).sort();
+      var d = done.length ? done[done.length - 1] : "2026-01-01";
+      // Stay on the last day while it still has sessions to test.
+      var last = done.length ? OT_SESSIONS.filter(function(x){ var s = find(d, x); return !(s && otReviewed(s)); }) : [];
+      if(done.length && last.length && !/closed/.test(OT_DAYS_OFF[d] || "")) return d;
+      d = shift(d, 1);
+      while(/closed/.test(OT_DAYS_OFF[d] || "")) d = shift(d, 1);
+      return d;
+    }
+    $("ot-resume").addEventListener("click", function(){ go(nextToTest()); });
+
+    // ----- stats -----
+    function tradeRows(){
+      var rows = [];
+      log().forEach(function(s){
+        if(s.noSetup || (filter && s.session !== filter)) return;
+        s.entries.forEach(function(e, i){
+          if(!e.result) return;
+          rows.push({ s: s, e: e, n: i, c: orbCalc(s, e, pip()) });
+        });
+      });
+      var ord = { Asia: 0, London: 1, NY: 2 };
+      return rows.sort(function(a, b){ return a.s.date < b.s.date ? -1 : a.s.date > b.s.date ? 1 : ord[a.s.session] - ord[b.s.session] || a.n - b.n; });
+    }
+    function summary(rows){
+      var rs = rows.map(function(r){ return r.c.r; }).filter(function(v){ return v !== null; });
+      var mf = rows.map(function(r){ return r.e.maxFor; }).filter(function(v){ return v !== null; });
+      var tp = rows.filter(function(r){ return r.e.result === "TP"; }).length;
+      return { n: rows.length, tp: tp, sl: rows.filter(function(r){ return r.e.result === "SL"; }).length, be: rows.filter(function(r){ return r.e.result === "BE"; }).length,
+        win: rows.length ? tp / rows.length : null, avgR: rs.length ? mean(rs) : null, totR: rs.length ? sum(rs) : null, maxFor: mf.length ? mean(mf) : null };
+    }
+    function table(title, rows, keyFn, order){
+      var g = {};
+      rows.forEach(function(r){ var k = keyFn(r) || "—"; (g[k] = g[k] || []).push(r); });
+      var keys = order.concat(["—"]).filter(function(k){ return g[k]; });
+      if(!keys.length) return "";
+      return '<div class="bt-break"><h3>' + escapeHtml(title) + '</h3><div class="mini-scroll"><table class="mini-table">' +
+        "<thead><tr><th></th><th>Trades</th><th>Win %</th><th>Avg R</th><th>Total R</th><th>Avg max R for</th></tr></thead><tbody>" +
+        keys.map(function(k){
+          var s = summary(g[k]);
+          return "<tr><td>" + escapeHtml(k) + "</td><td>" + s.n + "</td><td>" + fmtPct(s.win) + "</td>" +
+            '<td class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + '</td><td class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</td><td>" + fmtN(s.maxFor, 1) + "</td></tr>";
+        }).join("") + "</tbody></table></div></div>";
+    }
+    function renderStats(){
+      clearTimeout(statsTimer);
+      renderDays();
+      $("ot-filter").innerHTML = [["", "All"], ["Asia", "Asia"], ["London", "London"], ["NY", "New York"]].map(function(x){
+        return '<button type="button" class="bt-chip' + (filter === x[0] ? " on" : "") + '" data-f="' + x[0] + '">' + x[1] + "</button>";
+      }).join("");
+      var sessions = log().filter(function(s){ return otReviewed(s) && (!filter || s.session === filter); });
+      var noSetup = sessions.filter(function(s){ return s.noSetup; });
+      var withTrade = sessions.length - noSetup.length;
+      var rows = tradeRows(), s = summary(rows);
+      var ranges = sessions.map(function(x){ return orbCalc(x, null, pip()).rangePips; }).filter(function(v){ return v !== null; });
+      $("ot-tiles").innerHTML =
+        statCard("otSess", "Sessions tested", String(sessions.length), noSetup.length + " with no setup") +
+        statCard("otRate", "Setup rate", sessions.length ? fmtPct(withTrade / sessions.length) : "—", "sessions with a trade") +
+        statCard("otN", "Trades", String(s.n), s.tp + " TP · " + s.sl + " SL · " + s.be + " BE") +
+        statCard("otWin", "Win rate", fmtPct(s.win), "TP / trades") +
+        statCard("otAvg", "Avg R per trade", '<span class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + "</span>", "expectancy") +
+        statCard("otTot", "Total R", '<span class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</span>") +
+        statCard("otPerSess", "Avg R per session", sessions.length && s.totR !== null ? fmtR(s.totR / sessions.length) : "—", "counting no-setup sessions as 0") +
+        statCard("otMax", "Avg max R for", fmtN(s.maxFor, 1), "how far trades ran — held vs TP") +
+        statCard("otRange", "Avg range", ranges.length ? fmtN(mean(ranges), 0) + " pips" : "—");
+      renderChart(rows);
+      var wd = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+      var reasons = {};
+      noSetup.forEach(function(x){ var k = x.reason || "—"; reasons[k] = (reasons[k] || 0) + 1; });
+      var reasonKeys = OT_REASONS.concat(["—"]).filter(function(k){ return reasons[k]; });
+      $("ot-breakdowns").innerHTML = rows.length || noSetup.length ?
+        (filter ? "" : table("By session", rows, function(r){ return r.s.session === "NY" ? "New York" : r.s.session; }, ["Asia", "London", "New York"])) +
+        table("Setup", rows, function(r){ return r.e.setup; }, OT_SETUPS) +
+        table("By entry number (is one-and-done better?)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
+        table("With or against the pre-open trend", rows, function(r){ return r.c.withTrend; }, ["With", "Against", "Range"]) +
+        table("With or against the first break", rows, function(r){ return r.c.withBreak; }, ["With the break", "Against the break", "No break"]) +
+        table("Range size (pips)", rows, function(r){ return r.c.size; }, OT_SIZES) +
+        table("Price vs midline at entry", rows, function(r){ return r.c.vsMid; }, ["Above", "Below"]) +
+        table("Grade", rows, function(r){ return r.e.grade; }, OT_GRADES) +
+        table("Entry timeframe", rows, function(r){ return r.e.tf; }, OT_TF) +
+        table("Stop placed at", rows, function(r){ return r.e.slAt; }, OT_SLAT) +
+        table("Target", rows, function(r){ return r.e.target; }, OT_TARGET) +
+        table("Silver", rows, function(r){ return r.s.silver; }, OT_SILVER) +
+        table("Day type (logged after)", rows, function(r){ return r.s.dayType; }, OT_DAYTYPE) +
+        table("News", rows, function(r){ return r.s.news; }, OT_NEWS) +
+        table("Weekday", rows, function(r){ return wd[parseLocalDate(r.s.date).getDay() - 1]; }, wd) +
+        (reasonKeys.length ? '<div class="bt-break"><h3>Why no setup (sessions)</h3><table class="mini-table"><tbody>' +
+          reasonKeys.map(function(k){ return "<tr><td>" + escapeHtml(k) + "</td><td>" + reasons[k] + "</td></tr>"; }).join("") + "</tbody></table></div>" : "")
+        : '<div class="hint">Stats show up here as you test sessions. Judge nothing before about 30 trades.</div>';
+    }
+    function renderChart(rows){
+      var el = $("ot-chart");
+      var pts = [{ n: 0, r: 0 }], run = 0;
+      rows.forEach(function(r){ if(r.c.r === null) return; run += r.c.r; pts.push({ n: pts.length, r: Math.round(run * 100) / 100, row: r }); });
+      if(pts.length < 3){ el.innerHTML = ""; return; }
+      var W = el.clientWidth || 600, H = W < 500 ? 190 : 220, N = pts.length - 1;
+      var vals = pts.map(function(p){ return p.r; });
+      var lo = Math.min(0, Math.min.apply(null, vals)), hi = Math.max(0, Math.max.apply(null, vals));
+      var pad = (hi - lo) * 0.08 || 1, step = niceStep(hi - lo + pad * 2, 4);
+      var y0 = Math.floor((lo - pad) / step) * step, y1 = Math.ceil((hi + pad) / step) * step;
+      var mL = 46, mR = 12, mT = 10, mB = 34, pw = W - mL - mR, ph = H - mT - mB;
+      function x(n){ return mL + n / N * pw; }
+      function y(v){ return mT + (y1 - v) / (y1 - y0) * ph; }
+      var svg = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Running total R after each ORB trade">';
+      for(var v = y0; v <= y1 + step / 1000; v += step){
+        svg += '<line class="' + (Math.abs(v) < step / 1000 ? "axis-line" : "grid-line") + '" x1="' + mL + '" x2="' + (W - mR) + '" y1="' + y(v) + '" y2="' + y(v) + '"/>' +
+          '<text x="' + (mL - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (Math.round(v * 100) / 100) + "R</text>";
+      }
+      var xStep = Math.max(1, Math.ceil(niceStep(N, Math.max(1, Math.floor(pw / 46)))));
+      for(var n = 0; n <= N; n += xStep) svg += '<text x="' + x(n) + '" y="' + (mT + ph + 16) + '" text-anchor="middle">' + n + "</text>";
+      svg += '<text x="' + (mL + pw / 2) + '" y="' + (H - 3) + '" text-anchor="middle">Trade #</text>';
+      svg += '<path class="eq-line" d="' + pts.map(function(p, i){ return (i ? "L" : "M") + x(p.n).toFixed(1) + " " + y(p.r).toFixed(1); }).join(" ") + '"/>';
+      if(pw / N >= 14) pts.forEach(function(p){ svg += '<circle class="eq-dot" r="3.5" cx="' + x(p.n).toFixed(1) + '" cy="' + y(p.r).toFixed(1) + '"><title>' +
+        (p.row ? escapeHtml(p.row.s.date + " " + p.row.s.session + ": " + fmtR(p.row.c.r) + " → ") : "") + fmtR(p.r) + "</title></circle>"; });
+      el.innerHTML = svg + "</svg>" + '<div class="chart-key"><span><i></i>Running total R (' + (filter ? (filter === "NY" ? "New York" : filter) : "all sessions") + ")</span></div>";
+    }
+    $("ot-filter").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-f]"); if(!b) return;
+      filter = b.dataset.f; renderStats();
+    });
+
+    // ----- days tested -----
+    function renderDays(){
+      var by = {};
+      log().forEach(function(s){ if(otReviewed(s) || s.high !== null || s.entries.some(otEntryUsed)) (by[s.date] = by[s.date] || []).push(s); });
+      var days = Object.keys(by).sort().reverse();
+      $("ot-days").innerHTML = days.length ? days.slice(0, 40).map(function(d){
+        var tot = 0, any = false;
+        var parts = OT_SESSIONS.map(function(x){
+          var s = by[d].filter(function(y){ return y.session === x; })[0];
+          var lab = x === "NY" ? "NY" : x;
+          if(!s || !otReviewed(s)) return '<span class="ot-dm">' + lab + " ·</span>";
+          if(s.noSetup) return '<span class="ot-dm">' + lab + " –</span>";
+          var rs = s.entries.map(function(e){ return orbCalc(s, e, pip()).r; }).filter(function(r){ return r !== null; });
+          var t = rs.length ? sum(rs) : 0; tot += t; any = true;
+          return '<span class="ot-dm ' + rCls(t) + '">' + lab + " " + fmtR(t) + "</span>";
+        }).join("");
+        return '<button type="button" class="rv-li ot-li' + (d === curDate ? " on" : "") + '" data-d="' + d + '"><span>' + dayLabel(d) + "</span>" +
+          '<span class="ot-dparts">' + parts + '</span><span class="rv-li-pl ' + (any ? rCls(tot) : "") + '">' + (any ? fmtR(tot) : "—") + "</span></button>";
+      }).join("") + (days.length > 40 ? '<div class="hint">Showing the latest 40 days.</div>' : "") :
+        '<div class="hint">No days tested yet. Tap <strong>Next day to test</strong> to start from 2 January 2026.</div>';
+    }
+    $("ot-days").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-d]"); if(b){ go(b.dataset.d); view.scrollIntoView({ behavior: "smooth" }); }
+    });
+
+    // ----- test ideas -----
+    function renderIdeas(){
+      var list = ideas();
+      $("ot-ideas").innerHTML = list.length ? list.map(function(x){
+        if(ideaEdit === x.id) return '<div class="ot-idea editing" data-id="' + x.id + '">' +
+          '<label>What I saw / idea<textarea data-ik="idea" rows="2">' + escapeHtml(x.idea) + "</textarea></label>" +
+          '<label>How to test it (what to log)<textarea data-ik="how" rows="2">' + escapeHtml(x.how) + "</textarea></label>" +
+          '<div class="ot-idea-row"><label>Trades so far<input type="text" data-ik="trades" value="' + escapeHtml(x.trades) + '"></label>' +
+          '<label>Result / verdict<input type="text" data-ik="result" value="' + escapeHtml(x.result) + '"></label></div>' +
+          '<div class="form-actions"><button type="button" class="primary small" data-ia="done">Done</button>' +
+          '<button type="button" class="ghost small danger" data-ia="delete">' + (armed === "idea|" + x.id ? "Tap again to delete" : "Delete") + "</button></div></div>";
+        return '<div class="ot-idea" data-id="' + x.id + '">' +
+          '<div class="ot-idea-main"><div class="ot-idea-t">' + escapeHtml(x.idea || "(no text)") + "</div>" +
+          (x.how ? '<div class="hint">Test: ' + escapeHtml(x.how) + "</div>" : "") +
+          (x.trades || x.result ? '<div class="ot-idea-res">' + (x.trades ? escapeHtml(x.trades) + " trades" : "") + (x.trades && x.result ? " · " : "") + escapeHtml(x.result) + "</div>" : "") + "</div>" +
+          '<div class="ot-idea-side"><select data-ik="status" aria-label="Status">' + OT_STATUS.map(function(st){ return "<option" + (st === x.status ? " selected" : "") + ">" + st + "</option>"; }).join("") + "</select>" +
+          '<button type="button" class="ghost small" data-ia="edit">Edit</button></div></div>';
+      }).join("") : '<div class="hint">No ideas yet.</div>';
+    }
+    function saveIdeas(list){ settings.orbIdeas = list; saveSettings(); }
+    $("ot-ideas").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-ia]"); if(!b) return;
+      var id = b.closest("[data-id]").dataset.id, a = b.dataset.ia;
+      if(a !== "delete") armed = "";
+      if(a === "edit"){ ideaEdit = id; renderIdeas(); return; }
+      if(a === "done"){ ideaEdit = null; renderIdeas(); return; }
+      if(a === "delete"){
+        if(armed !== "idea|" + id){ armed = "idea|" + id; renderIdeas(); return; }
+        armed = ""; ideaEdit = null; saveIdeas(ideas().filter(function(x){ return x.id !== id; })); renderIdeas();
+      }
+    });
+    function ideaInput(ev){
+      var t = ev.target, k = t.dataset.ik; if(!k) return;
+      var id = t.closest("[data-id]").dataset.id;
+      saveIdeas(ideas().map(function(x){ return x.id === id ? Object.assign({}, x, (function(o){ o[k] = t.value; return o; })({})) : x; }));
+      if(k === "status") renderIdeas();
+    }
+    $("ot-ideas").addEventListener("input", ideaInput);
+    $("ot-ideas").addEventListener("change", function(ev){ if(ev.target.dataset.ik === "status") ideaInput(ev); });
+    $("ot-idea-add").addEventListener("click", function(){
+      var x = { id: makeId(), date: todayStr(), idea: "", how: "", status: "Watching", trades: "", result: "" };
+      saveIdeas(ideas().concat([x])); ideaEdit = x.id; renderIdeas();
+      var ta = view.querySelector('.ot-idea[data-id="' + x.id + '"] textarea'); if(ta) ta.focus();
+    });
+
+    // ----- rules -----
+    function renderRules(){
+      var list = rules();
+      $("ot-rules").innerHTML = rulesEdit ?
+        '<div class="hint">One rule per line, as <em>Title: what it says</em>.</div><textarea id="ot-rules-text" rows="16">' +
+          escapeHtml(list.map(function(r){ return r[0] + ": " + r[1]; }).join("\n")) + "</textarea>" +
+          (settings.orbRules ? '<div class="form-actions field-gap"><button type="button" class="ghost small" id="ot-rules-reset">Back to the starter rules</button></div>' : "") :
+        '<dl class="ot-rules">' + list.map(function(r){ return "<dt>" + escapeHtml(r[0]) + "</dt><dd>" + escapeHtml(r[1]) + "</dd>"; }).join("") + "</dl>";
+      $("ot-rules-edit").textContent = rulesEdit ? "Save rules" : "Edit rules";
+    }
+    $("ot-rules-edit").addEventListener("click", function(){
+      if(rulesEdit){
+        var lines = $("ot-rules-text").value.split("\n").map(function(l){ return l.trim(); }).filter(Boolean);
+        var list = normalizeOrbRules(lines.map(function(l){ var i = l.indexOf(":"); return i === -1 ? ["", l] : [l.slice(0, i), l.slice(i + 1)]; }));
+        settings.orbRules = JSON.stringify(list) === JSON.stringify(OT_RULES_DEFAULT) ? null : list;
+        saveSettings();
+      }
+      rulesEdit = !rulesEdit; renderRules();
+    });
+    $("ot-rules").addEventListener("click", function(ev){
+      if(ev.target.id !== "ot-rules-reset") return;
+      settings.orbRules = null; saveSettings(); rulesEdit = false; renderRules();
+    });
+
+    // ----- CSV (one row per entry, plus no-setup sessions) -----
+    $("ot-csv").addEventListener("click", function(){
+      var head = ["Date", "Day", "Session", "Entry", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Trend before open", "First break", "News",
+        "Result", "No-setup reason", "Grade", "Setup", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "Target", "Exit (if closed early)",
+        "Planned R", "R", "Price vs midline", "With pre-open trend?", "With first break?", "Max R for", "Max R against", "Silver", "Day type", "Notes"];
+      var out = [head];
+      log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
+        var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
+        var base = [s.date, day, s.session];
+        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.trend, s.firstBreak, s.news];
+        var tail = [s.silver, s.dayType, s.notes];
+        if(s.noSetup){ out.push(base.concat(["1st"], box, ["No setup", s.reason], new Array(18).fill(""), tail)); return; }
+        s.entries.forEach(function(e, i){
+          if(!e.result) return;
+          var c = orbCalc(s, e, pip());
+          out.push(base.concat([["1st", "2nd", "3rd"][i] || (i + 1) + "th"], box, [e.result, "", e.grade, e.setup, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
+            c.plannedR, c.r, c.vsMid, c.withTrend, c.withBreak, e.maxFor, e.maxAgainst], tail));
+        });
+      });
+      var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
+      var url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      var a = document.createElement("a"); a.href = url; a.download = "orb-tester-" + todayStr() + ".csv";
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+    });
+
+    renderers.orb = function(){
+      if(!curDate) curDate = nextToTest() > todayStr() ? todayStr() : nextToTest();
+      renderDay(); renderStats(); renderIdeas(); renderRules();
+    };
   })();
 
   btnWkPrev.addEventListener("click", function(){ weekOffset--; renderWeekly(); });
