@@ -254,6 +254,7 @@
       preCheck: null,                     // pre-session checklist (Backtest tab); null = the default below
       reviewRules: null,                  // end-of-day review rules (Day Review tab); null = REVIEW_RULES_DEFAULT
       dayReviews: [],                     // one end-of-day review per trading day
+      smcLog: [],                         // SMC session backtest (Backtest tab): one record per date + session
       orbLog: [],                         // ORB Tester: one record per date + session
       orbIdeas: null,                     // ORB Tester test ideas; null = the starter list
       orbRules: null                      // ORB Tester rules; null = ORB rules v1
@@ -570,6 +571,96 @@
     return { slPips: slP, tpPips: tpP, rr: rr, call: call, mixed: !!(x.direction && bx.mixed), trend: trend, r: r, mfeR: mfeR, bePrice: bePrice, beGap: beGap };
   }
 
+  // ---- SMC session backtest (Backtest tab) ----
+  // One record per date + session (Asia / London / NY, 3 hours from the open,
+  // on the chart 20 minutes before). The pre-session read (bias per TF, the
+  // 1st/2nd pools above and below, HTF FVGs marked, the plan) and the story,
+  // then any number of entries. Two losses end the session; entries outside
+  // the window or after the 2nd loss are flagged as rule breaks.
+  var SM_SESSIONS = ["Asia", "London", "NY"];
+  var SM_PLANS = ["Wait for liquidity", "SMT already happening", "Trade from HTF FVG", "Nothing clear"];
+  var SM_REASONS = ["No pool swept", "Price never reached a POI", "No confirmation", "No retest", "Against my bias", "RR didn't fit", "News", "Other"];
+  var SM_POIS = ["FVG", "iFVG", "OB", "BB"];
+  var SM_POI_TFS = ["5M", "15M", "1H", "4H", "1D"];
+  var SM_SMT_TFS = ["5M", "15M", "1H", "4H"];
+  var SM_CONFIRMS = ["CHoCH + retest", "CHoCH + retest + engulfing", "iFVG", "Engulfing", "BOS + retest"];
+  var SM_CONFIRM_TFS = ["1M", "3M", "5M", "15M"];
+  var SM_RESULTS = ["TP", "SL", "BE", "Closed early", "Still open"];
+  var SM_TPAT = ["1st above", "2nd above", "1st below", "2nd below", "Other"];
+  // Your entry idea: the POI timeframe sets the confirmation timeframe.
+  var SM_CONFIRM_RULE = { "15M": "5M", "1H": "3M", "4H": "1M", "1D": "1M" };
+  function normalizeSmcEntry(e){
+    e = e && typeof e === "object" ? e : {};
+    return { id: str(e.id) || makeId(), time: str(e.time).slice(0, 5), taken: pickOne(e.taken, SB_TAKEN) || "Backtest", dir: pickOne(e.dir, DIRECTIONS),
+      sweep: pickOne(e.sweep, SB_SLOT_KEYS), poi: pickOne(e.poi, SM_POIS), poiTf: pickOne(e.poiTf, SM_POI_TFS),
+      smt: pickList(e.smt, SB_SMT_PAIRS), smtTf: pickOne(e.smtTf, SM_SMT_TFS),
+      confirm: pickOne(e.confirm, SM_CONFIRMS), confirmTf: pickOne(e.confirmTf, SM_CONFIRM_TFS),
+      price: num(e.price), sl: num(e.sl), tp: num(e.tp), tpAt: pickOne(e.tpAt, SM_TPAT),
+      grade: pickOne(e.grade, SB_GRADES), result: pickOne(e.result, SM_RESULTS), exit: num(e.exit),
+      mfe: num(e.mfe), mae: num(e.mae), note: str(e.note).slice(0, 2000), copiedAt: Number(e.copiedAt) || 0 };
+  }
+  function normalizeSmcSession(s){
+    s = s && typeof s === "object" ? s : {};
+    var bias = {}; SB_TFS.forEach(function(t){ bias[t] = pickOne(s.bias && s.bias[t], SB_BIAS_STATES); });
+    return { id: str(s.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : "", session: pickOne(s.session, SM_SESSIONS),
+      bias: bias, liq: normalizeLiq(s.liq), fvgs: str(s.fvgs).slice(0, 500), plan: pickOne(s.plan, SM_PLANS), news: str(s.news).slice(0, 200),
+      story: str(s.story).slice(0, 20000), noSetup: s.noSetup === true, reason: pickOne(s.reason, SM_REASONS),
+      entries: Array.isArray(s.entries) ? s.entries.slice(0, 30).map(normalizeSmcEntry) : [], updatedAt: num(s.updatedAt) || 0 };
+  }
+  function normalizeSmcLog(v){
+    if(!Array.isArray(v)) return [];
+    var by = {};
+    v.map(normalizeSmcSession).filter(function(s){ return s.date && s.session; }).forEach(function(s){
+      var k = s.date + "|" + s.session;
+      if(!by[k] || s.updatedAt >= by[k].updatedAt) by[k] = s;
+    });
+    return Object.keys(by).sort().map(function(k){ return by[k]; });
+  }
+  // Open of each session (minutes after midnight, this device's clock = SAST).
+  function smOpen(date, sess){ var o = opensOn(date); return o[SM_SESSIONS.indexOf(sess)].min; }
+  function smMin(t){ var m = /^(\d{2}):(\d{2})$/.exec(t || ""); return m ? +m[1] * 60 + +m[2] : null; }
+  // Minutes from the open (negative = before it), or null without a time.
+  function smRel(date, sess, time){
+    var m = smMin(time); if(m === null) return null;
+    return ((m - smOpen(date, sess) + 1440 + 720) % 1440) - 720;
+  }
+  // Everything that works itself out for the entries of one session, in time order.
+  function smcCalc(s){
+    var call = sbBias(s.bias), pip = FALLBACK_PIP_SIZE, losses = 0, stopAt = -1;
+    var order = s.entries.map(function(e, i){ return { e: e, i: i, rel: smRel(s.date, s.session, e.time) }; });
+    order.sort(function(a, b){ return (a.rel === null ? 1e9 : a.rel) - (b.rel === null ? 1e9 : b.rel) || a.i - b.i; });
+    var out = [];
+    order.forEach(function(o, k){
+      var e = o.e, sign = e.dir === "Sell" ? -1 : 1, c = { i: o.i, n: k, rel: o.rel, risk: null, plannedR: null, r: null, trend: "", flags: [], warn: "" };
+      if(e.price !== null && e.sl !== null && e.price !== e.sl) c.risk = Math.abs(e.price - e.sl);
+      if(c.risk && e.tp !== null) c.plannedR = Math.round(Math.abs(e.tp - e.price) / c.risk * 100) / 100;
+      if(e.result === "TP") c.r = c.plannedR;
+      else if(e.result === "SL") c.r = -1;
+      else if(e.result === "BE") c.r = 0;
+      else if(e.result === "Closed early" && c.risk && e.exit !== null) c.r = Math.round((e.exit - e.price) * sign / c.risk * 100) / 100;
+      c.trend = !e.dir ? "" : !call.call ? "No bias" : (call.call === "Buys") === (e.dir === "Buy") ? "With trend" : "Counter trend";
+      c.tied = !!(e.dir && call.mixed);
+      if(o.rel !== null && (o.rel < -20 || o.rel > 180)) c.flags.push("outside the window");
+      if(stopAt !== -1) c.flags.push("after the 2-loss stop");
+      if(c.r !== null && c.r < 0 && ++losses === 2) stopAt = k;
+      c.rule = SM_CONFIRM_RULE[e.poiTf] || "";
+      c.ruleOk = !c.rule || !e.confirmTf ? "" : e.confirmTf === c.rule ? "Followed" : "Different";
+      if(e.dir && e.price !== null){
+        if(e.sl !== null && (e.sl - e.price) * sign > 0) c.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
+        else if(e.tp !== null && (e.tp - e.price) * sign < 0) c.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
+      }
+      c.riskPips = c.risk ? c.risk / pip : null;
+      var near = openSoonAfter(s.date, e.time, 15);
+      c.rubric = e.dir ? rubricGrade({ sweep: !!e.sweep, smt: e.smt.length > 0, fvg: (e.poi === "FVG" || e.poi === "iFVG") && ["15M", "1H", "4H", "1D"].indexOf(e.poiTf) !== -1,
+        trend: c.trend, tied: c.tied, nearOpen: near ? near.name : "" }) : null;
+      out[o.i] = c;
+    });
+    return { call: call, losses: losses, stopped: stopAt !== -1, list: out };
+  }
+  function smReviewed(s){ return s.noSetup || s.entries.some(function(e){ return e.result && e.result !== "Still open"; }); }
+  function smEntryUsed(e){ return !!(e.time || e.dir || e.sweep || e.poi || e.smt.length || e.confirm || e.price !== null || e.result || e.grade); }
+  function smTodo(s){ return s.entries.filter(function(e){ return smEntryUsed(e) && (!e.result || e.result === "Still open"); }).length; }
+
   // Rubric grade for a day-backtest entry, from its chips.
   function rubricFromSB(x){
     if(!x || !x.direction) return null;
@@ -794,6 +885,7 @@
     d.preCheck = normalizePreCheck(s.preCheck);
     d.reviewRules = normalizeReviewRules(s.reviewRules);
     d.dayReviews = normalizeDayReviews(s.dayReviews);
+    d.smcLog = normalizeSmcLog(s.smcLog);
     d.orbLog = normalizeOrbLog(s.orbLog);
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
@@ -1901,383 +1993,6 @@
     btn.addEventListener("click", function(){ showView(btn.dataset.view); });
   });
 
-  // ---------- backtest ----------
-  (function(){
-    var form = document.getElementById("bt-form");
-    if(!form) return;
-    function $(id){ return document.getElementById(id); }
-    var f = {
-      date: $("bt-date"), time: $("bt-time"), pair: $("bt-pair"), direction: $("bt-direction"), session: $("bt-session"),
-      model: $("bt-model"), confirmation: $("bt-confirmation"), confirmationNote: $("bt-confirmation-note"),
-      entry: $("bt-entry"), stopLoss: $("bt-sl"), takeProfit: $("bt-tp"), result: $("bt-result"), exit: $("bt-exit"),
-      mfePips: $("bt-mfe"), mistakes: $("bt-mistakes"), lessons: $("bt-lessons"), link: $("bt-link"),
-      status: $("bt-status"), beAt: $("bt-be"), notes: $("bt-notes"),
-      grade: $("bt-grade"), taken: $("bt-taken"), maePips: $("bt-mae"),
-      orbOpen: $("bt-orb-open"), orbHigh: $("bt-orb-high"), orbLow: $("bt-orb-low"), orbBreakTime: $("bt-orb-break-time"),
-      orbCandle: $("bt-orb-candle"), orbFvg: $("bt-orb-fvg"), orbEntry: $("bt-orb-entry"), orbRetest: $("bt-orb-retest"),
-      orbRetestTime: $("bt-orb-retest-time"), orbStop: $("bt-orb-stop"), orbNews: $("bt-orb-news")
-    };
-    var elOrb = $("bt-orb");
-    var biasSel = Array.prototype.slice.call(form.querySelectorAll("[data-bias]"));
-    var elChips = $("bt-confluences"), elErr = $("bt-error"), elTitle = $("bt-form-title");
-    var elSave = $("bt-save"), elCancel = $("bt-cancel"), elReadout = $("bt-readout");
-    var elFilter = $("bt-filter-model"), elTable = $("bt-table");
-    var editingId = null, chosen = [];
-
-    function opts(list, blank){
-      return (blank ? '<option value="">' + escapeHtml(blank) + "</option>" : "") +
-        list.map(function(o){ return "<option>" + escapeHtml(o) + "</option>"; }).join("");
-    }
-    f.session.innerHTML = opts(SESSIONS, "—");
-    f.model.innerHTML = opts(BT_MODELS);
-    f.confirmation.innerHTML = opts(BT_CONFIRMATIONS);
-    f.result.innerHTML = opts(BT_RESULTS);
-    f.status.innerHTML = opts(BT_STATUSES);
-    f.grade.innerHTML = opts(BT_GRADES, "—");
-    f.taken.innerHTML = opts(BT_TAKEN);
-    f.orbOpen.innerHTML = opts(ORB_OPENS, "—");
-    f.orbCandle.innerHTML = opts(ORB_CANDLES, "—");
-    f.orbFvg.innerHTML = opts(ORB_FVG, "—");
-    f.orbEntry.innerHTML = opts(ORB_ENTRIES, "—");
-    f.orbRetest.innerHTML = opts(ORB_RETESTS, "—");
-    f.orbStop.innerHTML = opts(ORB_STOPS, "—");
-    f.orbNews.innerHTML = opts(ORB_NEWS, "—");
-    // ORB fields show only for the ORB model; retest details only for a retest entry.
-    function syncOrb(){
-      var on = f.model.value === "ORB";
-      elOrb.hidden = !on;
-      var rt = f.orbEntry.value === "Retest";
-      f.orbRetest.disabled = !rt; f.orbRetestTime.disabled = !rt;
-    }
-    f.model.addEventListener("change", syncOrb);
-    f.orbEntry.addEventListener("change", syncOrb);
-    // Quick stop: the range midpoint, or the other side of the range.
-    elOrb.addEventListener("click", function(ev){
-      var btn = ev.target.closest("[data-orb-sl]"); if(!btn) return;
-      var hi = num(f.orbHigh.value), lo = num(f.orbLow.value);
-      if(hi === null || lo === null || hi <= lo){ elErr.textContent = "Enter the 15M candle high and low first."; elErr.hidden = false; return; }
-      elErr.hidden = true;
-      var sl = btn.dataset.orbSl === "mid" ? (hi + lo) / 2 : (f.direction.value === "Sell" ? hi : lo);
-      f.stopLoss.value = round2(sl);
-      f.orbStop.value = btn.dataset.orbSl === "mid" ? "Range midpoint" : "Other side of range";
-      updateReadout();
-    });
-    var elMis = $("bt-mistake-tags"), mis = [];
-    function renderMis(){
-      elMis.innerHTML = BT_MISTAKES.map(function(m){
-        var on = mis.indexOf(m) !== -1;
-        return '<button type="button" class="chip bt-chip' + (on ? " on" : "") + '" aria-pressed="' + on + '" data-m="' + escapeHtml(m) + '">' + escapeHtml(m) + "</button>";
-      }).join("");
-    }
-    elMis.addEventListener("click", function(ev){
-      var b = ev.target.closest("[data-m]"); if(!b) return;
-      var m = b.dataset.m, i = mis.indexOf(m);
-      if(i === -1) mis.push(m); else mis.splice(i, 1);
-      renderMis();
-    });
-    function syncStatus(){
-      var open = f.status.value === "Open";
-      f.result.disabled = open; f.exit.disabled = open;
-    }
-    f.status.addEventListener("change", syncStatus);
-    biasSel.forEach(function(sel){ sel.innerHTML = opts(["Bullish", "Bearish"], "—"); });
-    elFilter.innerHTML = '<option value="">All models</option>' + opts(BT_MODELS);
-
-    function list(){ return settings.backtests || (settings.backtests = []); }
-    function renderChips(){
-      elChips.innerHTML = BT_CONFLUENCES.map(function(c){
-        var on = chosen.indexOf(c) !== -1;
-        return '<button type="button" class="chip bt-chip' + (on ? " on" : "") + '" aria-pressed="' + on + '" data-c="' + escapeHtml(c) + '">' + escapeHtml(c) + "</button>";
-      }).join("");
-    }
-    elChips.addEventListener("click", function(ev){
-      var b = ev.target.closest("[data-c]"); if(!b) return;
-      var c = b.dataset.c, i = chosen.indexOf(c);
-      if(i === -1) chosen.push(c); else chosen.splice(i, 1);
-      renderChips();
-    });
-
-    function draft(){
-      var bias = {};
-      biasSel.forEach(function(sel){ bias[sel.dataset.bias] = sel.value; });
-      return normalizeBacktest({
-        id: editingId || undefined, date: f.date.value, time: f.time.value.trim(), pair: f.pair.value,
-        direction: f.direction.value, session: f.session.value, model: f.model.value, bias: bias,
-        confluences: chosen.slice(), confirmation: f.confirmation.value, confirmationNote: f.confirmationNote.value.trim(),
-        entry: f.entry.value, stopLoss: f.stopLoss.value, takeProfit: f.takeProfit.value, result: f.result.value,
-        exit: f.exit.value, mfePips: f.mfePips.value, mistakes: f.mistakes.value.trim(), lessons: f.lessons.value.trim(),
-        link: f.link.value.trim(), status: f.status.value, beAt: f.beAt.value, notes: f.notes.value.trim(),
-        grade: f.grade.value, taken: f.taken.value, maePips: f.maePips.value, mistakeTags: mis.slice(),
-        orbOpen: f.orbOpen.value, orbHigh: f.orbHigh.value, orbLow: f.orbLow.value, orbBreakTime: f.orbBreakTime.value.trim(),
-        orbCandle: f.orbCandle.value, orbFvg: f.orbFvg.value, orbEntry: f.orbEntry.value, orbRetest: f.orbRetest.value,
-        orbRetestTime: f.orbRetestTime.value.trim(), orbStop: f.orbStop.value, orbNews: f.orbNews.value
-      });
-    }
-    function fmtR(v){ return v === null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
-    function fmtPips(v){ return v === null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1); }
-    function updateReadout(){
-      var c = backtestCalc(draft(), settings);
-      elReadout.innerHTML =
-        "<span>Stop <strong>" + (c.stopPips === null ? "—" : c.stopPips.toFixed(1) + " pips") + "</strong></span>" +
-        "<span>Planned <strong>" + (c.plannedRR === null ? "—" : "1 : " + c.plannedRR.toFixed(2)) + "</strong></span>" +
-        "<span>BE at <strong>" + (c.bePips === null ? "—" : fmtPips(c.bePips) + " pips" + (c.beR === null ? "" : " (" + c.beR.toFixed(2) + "R)")) + "</strong></span>" +
-        "<span>Result <strong>" + (c.isOpen ? "open" : c.resultPips === null ? "—" : fmtPips(c.resultPips) + " pips") + "</strong></span>" +
-        '<span>R <strong class="' + (c.r > 0.05 ? "pos" : c.r < -0.05 ? "neg" : "") + '">' + fmtR(c.r) + "</strong></span>" +
-        '<span>With your partials <strong class="' + (c.managedR > 0.05 ? "pos" : c.managedR < -0.05 ? "neg" : "") + '">' + fmtR(c.managedR) + "</strong></span>" +
-        "<span>Bias aligned <strong>" + c.aligned + "/4</strong></span>" +
-        (f.model.value === "ORB" ?
-          "<span>Range <strong>" + (c.orbWidth === null ? "—" : c.orbWidth.toFixed(0) + " pips") + "</strong></span>" +
-          "<span>Midpoint <strong>" + (c.orbMid === null ? "—" : c.orbMid.toFixed(2)) + "</strong></span>" +
-          "<span>Stop vs range <strong>" + (c.orbStopShare === null ? "—" : Math.round(c.orbStopShare * 100) + "%") + "</strong></span>" : "");
-    }
-    form.addEventListener("input", updateReadout);
-    form.addEventListener("change", updateReadout);
-
-    function resetForm(){
-      var keepModel = f.model.value, keepPair = f.pair.value, keepOpen = f.orbOpen.value;
-      form.reset();
-      f.pair.innerHTML = opts(settings.pairs.map(function(p){ return p.pair; }));
-      if(keepPair && settings.pairs.some(function(p){ return p.pair === keepPair; })) f.pair.value = keepPair;
-      if(keepModel) f.model.value = keepModel;
-      if(keepOpen) f.orbOpen.value = keepOpen;   // backtesting one open day after day
-      f.date.value = todayStr();
-      chosen = []; editingId = null; mis = []; renderMis();
-      syncStatus(); syncOrb();
-      elTitle.textContent = "Log a backtest"; elSave.textContent = "Save backtest";
-      elCancel.hidden = true; elErr.hidden = true;
-      renderChips(); updateReadout();
-    }
-    function fill(b){
-      var full = document.querySelector(".bt-full"); if(full) full.open = true;   // editing needs the full form visible
-      f.pair.innerHTML = opts(settings.pairs.map(function(p){ return p.pair; }).concat(
-        settings.pairs.some(function(p){ return p.pair === b.pair; }) ? [] : [b.pair]));
-      Object.keys(f).forEach(function(k){ f[k].value = b[k] === null || b[k] === undefined ? "" : b[k]; });
-      biasSel.forEach(function(sel){ sel.value = b.bias[sel.dataset.bias] || ""; });
-      chosen = b.confluences.slice(); editingId = b.id;
-      mis = (b.mistakeTags || []).slice(); renderMis();
-      syncStatus(); syncOrb();
-      elTitle.textContent = "Edit backtest"; elSave.textContent = "Save changes";
-      elCancel.hidden = false; elErr.hidden = true;
-      renderChips(); updateReadout();
-      form.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-
-    form.addEventListener("submit", function(ev){
-      ev.preventDefault();
-      var b = draft();
-      var err = !b.date ? "Pick the date." :
-        b.entry === null || b.stopLoss === null ? "Enter the entry and the stop loss." :
-        b.entry === b.stopLoss ? "Entry and stop can't be the same price." :
-        (b.status === "Closed" && b.result === "Closed manually" && b.exit === null) ? "Closed manually — enter the exit price." :
-        (b.beAt !== null && (b.beAt - b.entry) * (b.direction === "Buy" ? 1 : -1) <= 0) ? "The BE price has to be in profit — above the entry for a buy, below it for a sell." : "";
-      if(!err && (b.stopLoss - b.entry) * (b.direction === "Buy" ? 1 : -1) > 0) err = "The stop is on the wrong side for a " + b.direction.toLowerCase() + ".";
-      if(!err && b.model === "ORB" && b.orbHigh !== null && b.orbLow !== null && b.orbHigh <= b.orbLow) err = "The 15M candle high has to be above its low.";
-      if(err){ elErr.textContent = err; elErr.hidden = false; return; }
-      if(editingId){
-        settings.backtests = list().map(function(x){ return x.id === editingId ? normalizeBacktest(Object.assign({}, x, b, { createdAt: x.createdAt, updatedAt: Date.now() })) : x; });
-      }else{
-        settings.backtests = list().concat([b]);
-      }
-      saveSettings();
-      resetForm();
-      renderBacktests();
-    });
-    elCancel.addEventListener("click", resetForm);
-
-    function summary(rows){
-      var done = rows.filter(function(r){ return r.c.r !== null; });
-      var W = done.filter(function(r){ return r.c.outcome === "win"; }), L = done.filter(function(r){ return r.c.outcome === "loss"; });
-      var rs = done.map(function(r){ return r.c.r; });
-      var gw = sum(W.map(function(r){ return r.c.r; })), gl = -sum(L.map(function(r){ return r.c.r; }));
-      var mfe = rows.map(function(r){ return r.b.mfePips; }).filter(function(v){ return v !== null; });
-      var ms = done.map(function(r){ return r.c.managedR; }).filter(function(v){ return v !== null; });
-      return { n: rows.length, done: done.length, wins: W.length, losses: L.length, be: done.length - W.length - L.length,
-        avgManaged: ms.length ? mean(ms) : null, totalManaged: ms.length ? sum(ms) : null,
-        winRate: W.length + L.length ? W.length / (W.length + L.length) : null,
-        totalR: rs.length ? sum(rs) : null, avgR: rs.length ? mean(rs) : null,
-        avgWin: W.length ? gw / W.length : null, avgLoss: L.length ? -gl / L.length : null,
-        pf: gl > 0 ? gw / gl : null, avgMfe: mfe.length ? mean(mfe) : null };
-    }
-    function breakdown(title, rows, keyFn, order){
-      var groups = {};
-      rows.forEach(function(r){ var k = keyFn(r); (groups[k] = groups[k] || []).push(r); });
-      var keys = (order || Object.keys(groups).sort()).filter(function(k){ return groups[k]; });
-      if(!keys.length) return "";
-      return '<div class="bt-break"><h3>' + escapeHtml(title) + '</h3><div class="mini-scroll"><table class="mini-table">' +
-        "<thead><tr><th></th><th>Trades</th><th>Win %</th><th>Avg R</th><th>Total R</th><th>Avg R, partials</th></tr></thead><tbody>" +
-        keys.map(function(k){
-          var s = summary(groups[k]);
-          return "<tr><td>" + escapeHtml(k) + "</td><td>" + s.n + "</td><td>" + fmtPct(s.winRate) + "</td>" +
-            '<td class="' + (s.avgR > 0 ? "pos" : s.avgR < 0 ? "neg" : "") + '">' + fmtR(s.avgR) + "</td>" +
-            '<td class="' + (s.totalR > 0 ? "pos" : s.totalR < 0 ? "neg" : "") + '">' + fmtR(s.totalR) + "</td>" +
-            '<td class="' + (s.avgManaged > 0 ? "pos" : s.avgManaged < 0 ? "neg" : "") + '">' + fmtR(s.avgManaged) + "</td></tr>";
-        }).join("") + "</tbody></table></div></div>";
-    }
-
-    function renderBacktests(){
-      var m = elFilter.value;
-      var rows = list().filter(function(b){ return !m || b.model === m; })
-        .map(function(b){ return { b: b, c: backtestCalc(b, settings) }; })
-        .sort(function(x, y){ return x.b.date < y.b.date ? 1 : x.b.date > y.b.date ? -1 : y.b.createdAt - x.b.createdAt; });
-      var s = summary(rows);
-      $("bt-stats").innerHTML =
-        statCard("btN", "Backtests", String(s.n), (s.n - s.done) ? (s.n - s.done) + " still open" : "") +
-        statCard("btWin", "Win rate", fmtPct(s.winRate), s.wins + " W · " + s.losses + " L · " + s.be + " BE") +
-        statCard("btAvg", "Avg R per trade", fmtR(s.avgR), "expectancy") +
-        statCard("btTotal", "Total R", fmtR(s.totalR)) +
-        statCard("btWL", "Avg win / avg loss", fmtR(s.avgWin) + " / " + fmtR(s.avgLoss)) +
-        statCard("btPF", "Profit factor", s.pf === null ? "—" : s.pf.toFixed(2)) +
-        statCard("btMfe", "Avg max pips in favour", s.avgMfe === null ? "—" : s.avgMfe.toFixed(0)) +
-        statCard("btMan", "Held vs your partials", fmtR(s.avgR) + " / " + fmtR(s.avgManaged), "avg R per trade: held to the result / with your partials + BE") +
-        (function(){
-          var missed = rows.filter(function(r){ return r.b.taken === "Missed live" && r.c.r !== null; });
-          return missed.length ? statCard("btMissed", "Missed live setups", String(missed.length), fmtR(sum(missed.map(function(r){ return r.c.r; }))) + " left on the table") : "";
-        })();
-      $("bt-breakdowns").innerHTML = rows.length ?
-        (m ? "" : breakdown("By model", rows, function(r){ return r.b.model; }, BT_MODELS)) +
-        breakdown("By confirmation", rows, function(r){ return r.b.confirmation; }, BT_CONFIRMATIONS) +
-        breakdown("By session", rows, function(r){ return r.b.session || "—"; }, SESSIONS.concat(["—"])) +
-        breakdown("By setup grade", rows, function(r){ return r.b.grade || "—"; }, BT_GRADES.concat(["—"])) +
-        breakdown("Taken live / missed / replay", rows, function(r){ return r.b.taken; }, BT_TAKEN) +
-        breakdown("By weekday", rows, function(r){ return r.b.date ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(r.b.date + "T12:00:00").getDay()] : "—"; }, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "—"]) +
-        breakdown("By mistake (trades that had it)", [].concat.apply([], rows.map(function(r){
-          return (r.b.mistakeTags || []).map(function(m){ return { b: r.b, c: r.c, k: m }; });
-        })), function(r){ return r.k; }, BT_MISTAKES) +
-        breakdown("By bias aligned", rows, function(r){ return r.c.aligned + "/4"; }, ["4/4", "3/4", "2/4", "1/4", "0/4"]) +
-        breakdown("By confluence (trades that had it)", [].concat.apply([], rows.map(function(r){
-          return r.b.confluences.map(function(c){ return { b: r.b, c: r.c, k: c }; });
-        })), function(r){ return r.k; }, BT_CONFLUENCES)
-        : '<div class="hint">No backtests yet. Log your first one above.</div>';
-      // ORB: its own breakdowns, from the ORB trades only.
-      var orb = rows.filter(function(r){ return r.b.model === "ORB"; });
-      var blank = function(v){ return v || "—"; };
-      $("bt-orb-breakdowns").innerHTML = orb.length ?
-        '<h3 class="bt-orb-head">ORB — ' + orb.length + " trade" + (orb.length === 1 ? "" : "s") + "</h3>" +
-        '<div class="bt-breakdowns">' +
-        breakdown("Retest or no retest", orb, function(r){ return blank(r.b.orbEntry); }, ORB_ENTRIES.concat(["—"])) +
-        breakdown("Which open", orb, function(r){ return blank(r.b.orbOpen); }, ORB_OPENS.concat(["—"])) +
-        breakdown("15M range width (pips)", orb, function(r){ return orbWidthBucket(r.c.orbWidth); }, ORB_WIDTHS.concat(["—"])) +
-        breakdown("Daily bias", orb, function(r){ return r.c.dailyBias; }, ["With daily bias", "Against daily bias", "No daily bias set"]) +
-        breakdown("Bias aligned", orb, function(r){ return r.c.aligned + "/4"; }, ["4/4", "3/4", "2/4", "1/4", "0/4"]) +
-        breakdown("Breakout candle", orb, function(r){ return blank(r.b.orbCandle); }, ORB_CANDLES.concat(["—"])) +
-        breakdown("Breakout left an FVG", orb, function(r){ return blank(r.b.orbFvg); }, ORB_FVG.concat(["—"])) +
-        breakdown("How it retested", orb.filter(function(r){ return r.b.orbEntry === "Retest"; }), function(r){ return blank(r.b.orbRetest); }, ORB_RETESTS.concat(["—"])) +
-        breakdown("Stop at", orb, function(r){ return blank(r.b.orbStop); }, ORB_STOPS.concat(["—"])) +
-        breakdown("News", orb, function(r){ return blank(r.b.orbNews); }, ORB_NEWS.concat(["—"])) +
-        "</div>" : "";
-
-      elTable.innerHTML = rows.length ?
-        "<thead><tr><th>Date</th><th>Model</th><th>Dir</th><th>Session</th><th>Bias</th><th>Confirmation</th><th>Grade</th><th>Stop</th><th>BE at</th><th>Result</th><th>R</th><th>Partials R</th><th>Max fav. / against</th><th>Notes</th><th></th></tr></thead><tbody>" +
-        rows.map(function(r){
-          var b = r.b, c = r.c;
-          return '<tr data-id="' + escapeHtml(b.id) + '">' +
-            "<td>" + escapeHtml(fmtDayLabel(b.date)) + (b.time ? " " + escapeHtml(b.time) : "") + "</td>" +
-            "<td>" + escapeHtml(b.model) + (b.model === "ORB" ? '<div class="bt-orb-meta">' + escapeHtml([b.orbOpen, b.orbEntry === "Retest" ? "retest" : b.orbEntry ? "no retest" : "", c.orbWidth === null ? "" : c.orbWidth.toFixed(0) + "p range"].filter(Boolean).join(" · ")) + "</div>" : "") + "</td><td>" + b.direction + "</td><td>" + escapeHtml(b.session || "—") + "</td>" +
-            "<td>" + c.aligned + "/4</td>" +
-            '<td title="' + escapeHtml(b.confluences.join(", ") + (b.confirmationNote ? " — " + b.confirmationNote : "")) + '">' + escapeHtml(b.confirmation) + "</td>" +
-            "<td>" + escapeHtml(b.grade || "—") + (b.taken === "Missed live" ? ' <span class="bt-missed">missed</span>' : b.taken === "Taken live" ? ' <span class="bt-live">live</span>' : "") + "</td>" +
-            "<td>" + (c.stopPips === null ? "—" : c.stopPips.toFixed(0)) + "</td>" +
-            "<td>" + (c.bePips === null ? "—" : fmtPips(c.bePips)) + "</td>" +
-            "<td>" + (c.isOpen ? '<span class="bt-open">Open</span>' : escapeHtml(b.result) + (c.resultPips === null ? "" : " (" + fmtPips(c.resultPips) + ")")) + "</td>" +
-            '<td class="' + (c.r > 0.05 ? "pos" : c.r < -0.05 ? "neg" : "") + '">' + fmtR(c.r) + "</td>" +
-            '<td class="' + (c.managedR > 0.05 ? "pos" : c.managedR < -0.05 ? "neg" : "") + '">' + fmtR(c.managedR) + "</td>" +
-            "<td>" + (b.mfePips === null ? "—" : Math.round(b.mfePips)) + " / " + (b.maePips === null ? "—" : Math.round(b.maePips)) + "</td>" +
-            '<td class="bt-lesson">' + ((b.mistakeTags || []).length ? '<div class="bt-tags">' + b.mistakeTags.map(function(m){ return '<span class="bt-tag">' + escapeHtml(m) + "</span>"; }).join("") + "</div>" : "") + [["Mistake", b.mistakes], ["Lesson", b.lessons], ["Note", b.notes]].filter(function(x){ return x[1]; })
-              .map(function(x){ return "<div><strong>" + x[0] + ":</strong> " + escapeHtml(x[1]) + "</div>"; }).join("") + (b.link ? ' <a href="' + escapeHtml(b.link) + '" target="_blank" rel="noopener">chart</a>' : "") + "</td>" +
-            '<td class="bt-acts"><button type="button" class="ghost small" data-act="edit">Edit</button> <button type="button" class="ghost small danger" data-act="delete">Delete</button></td>' +
-          "</tr>";
-        }).join("") + "</tbody>"
-        : '<tbody><tr><td class="bt-empty">Nothing logged yet.</td></tr></tbody>';
-    }
-    elFilter.addEventListener("change", renderBacktests);
-    elTable.addEventListener("click", function(ev){
-      var btn = ev.target.closest("button[data-act]"); if(!btn) return;
-      var id = btn.closest("tr").dataset.id;
-      var b = list().filter(function(x){ return x.id === id; })[0]; if(!b) return;
-      if(btn.dataset.act === "edit"){ fill(b); return; }
-      if(btn.dataset.armed !== "1"){ btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; return; }
-      settings.backtests = list().filter(function(x){ return x.id !== id; });
-      if(editingId === id) resetForm();
-      saveSettings();
-      renderBacktests();
-    });
-
-    // ---- quick stories ----
-    var sf = { date: $("bts-date"), model: $("bts-model"), story: $("bts-story") };
-    var sErr = $("bts-error"), sList = $("bts-list"), sFilter = $("bts-filter"), sCount = $("bts-count");
-    var sEditing = null;
-    sf.model.innerHTML = '<option value="">— any —</option>' + opts(BT_MODELS);
-    sFilter.innerHTML = '<option value="">All</option>' + opts(BT_MODELS);
-    function stories(){ return settings.btStories || (settings.btStories = []); }
-    function storyReset(){
-      var keep = sf.model.value;
-      sf.story.value = ""; sEditing = null; sErr.hidden = true;
-      if(!sf.date.value) sf.date.value = todayStr();
-      sf.model.value = keep;
-      $("bts-save").textContent = "Save story"; $("bts-cancel").hidden = true;
-    }
-    function renderStories(){
-      var m = sFilter.value;
-      var rows = stories().filter(function(x){ return !m || x.model === m; })
-        .slice().sort(function(a, b){ return a.date === b.date ? b.createdAt - a.createdAt : (a.date < b.date ? 1 : -1); });
-      sCount.textContent = rows.length + " stor" + (rows.length === 1 ? "y" : "ies");
-      sList.innerHTML = rows.length ? rows.map(function(x){
-        return '<article class="bts-item" data-id="' + escapeHtml(x.id) + '">' +
-          '<div class="bts-meta"><strong>' + escapeHtml(x.date) + "</strong>" + (x.model ? '<span class="bts-pill">' + escapeHtml(x.model) + "</span>" : "") +
-          '<span class="bts-acts"><button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
-          '<div class="bts-text">' + escapeHtml(x.story) + "</div></article>";
-      }).join("") : '<div class="hint">No stories yet. Pick the date, write what you saw, save.</div>';
-    }
-    $("bts-form").addEventListener("submit", function(ev){
-      ev.preventDefault();
-      var text = sf.story.value.trim();
-      if(!text){ sErr.textContent = "Write what you saw first."; sErr.hidden = false; sf.story.focus(); return; }
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(sf.date.value)){ sErr.textContent = "Pick the date on the chart."; sErr.hidden = false; return; }
-      var rec = { date: sf.date.value, model: sf.model.value, story: text };
-      if(sEditing){
-        settings.btStories = stories().map(function(x){ return x.id === sEditing ? normalizeStory(Object.assign({}, x, rec, { updatedAt: Date.now() })) : x; });
-      } else {
-        settings.btStories = stories().concat([normalizeStory(Object.assign(rec, { createdAt: Date.now() }))]);
-      }
-      saveSettings(); storyReset(); renderStories();
-    });
-    $("bts-cancel").addEventListener("click", storyReset);
-    sFilter.addEventListener("change", renderStories);
-    sList.addEventListener("click", function(ev){
-      var btn = ev.target.closest("button[data-act]"); if(!btn) return;
-      var id = btn.closest(".bts-item").dataset.id;
-      var x = stories().filter(function(y){ return y.id === id; })[0]; if(!x) return;
-      if(btn.dataset.act === "edit"){
-        sEditing = id; sf.date.value = x.date; sf.model.value = x.model; sf.story.value = x.story;
-        $("bts-save").textContent = "Save changes"; $("bts-cancel").hidden = false;
-        sf.story.focus(); sf.story.scrollIntoView({ block: "center" });
-        return;
-      }
-      if(btn.dataset.armed !== "1"){ btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; return; }
-      settings.btStories = stories().filter(function(y){ return y.id !== id; });
-      if(sEditing === id) storyReset();
-      saveSettings(); renderStories();
-    });
-    // Copy every story (oldest first) as plain text, ready to paste into a chat.
-    $("bts-copy").addEventListener("click", function(){
-      var m = sFilter.value;
-      var text = stories().filter(function(x){ return !m || x.model === m; }).slice()
-        .sort(function(a, b){ return a.date === b.date ? a.createdAt - b.createdAt : (a.date < b.date ? -1 : 1); })
-        .map(function(x){ return x.date + (x.model ? " · " + x.model : "") + "\n" + x.story; }).join("\n\n---\n\n");
-      var btn = this;
-      var done = function(ok){ btn.textContent = ok ? "Copied" : "Copy failed"; setTimeout(function(){ btn.textContent = "Copy all"; }, 1500); };
-      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
-      else done(false);
-    });
-
-    renderers.backtest = function(){
-      if(!editingId) resetForm();
-      if(!sEditing){ if(!sf.date.value) sf.date.value = todayStr(); }
-      renderBacktests();
-      renderStories();
-    };
-  })();
-
   // ---------- pre-session checklist (Backtest tab) ----------
   // Tick the steps as you go; ticks live in this browser only and clear
   // themselves 3 hours after the first tick (one session), or with Reset.
@@ -2340,441 +2055,424 @@
     renderers.backtest = function(){ if(prev) prev(); if(!editing) render(); };
   })();
 
-  // ---------- session backtest (Backtest tab) ----------
-  // Tap-first form: chips for bias, pools, confluences and confirmations;
-  // numbers only for prices. Saving keeps the session context so the next
-  // trade in the same session (or the next session that day) starts filled in.
+  // ---------- SMC session backtest (Backtest tab) ----------
   (function(){
     function $(id){ return document.getElementById(id); }
-    var form = $("sb-form"); if(!form) return;
-    var st = null, editing = null;
-    function blank(keep){
-      var k = keep || {};
-      return normalizeSB({ date: k.date || todayStr(), session: k.session || "Asia", taken: k.taken || "Backtest",
-        bias: k.bias, biasTime: k.biasTime, biasUpdates: k.biasUpdates, liq: k.liq, poolsNote: k.poolsNote, story: k.story });
+    var view = $("view-backtest"); if(!view) return;
+    var curDate = "", curSess = "Asia", filter = "", armed = "";
+    var NAMES = { Asia: "Asia", London: "London", NY: "New York" };
+    var SLOT_LABEL = { a2: "2nd above", a1: "1st above", b1: "1st below", b2: "2nd below" };
+
+    function log(){ return settings.smcLog || (settings.smcLog = []); }
+    function find(date, sess){ return log().filter(function(s){ return s.date === date && s.session === sess; })[0] || null; }
+    function blank(sess){ return normalizeSmcSession({ date: curDate, session: sess }); }
+    function rec(){
+      var s = find(curDate, curSess);
+      if(!s){ s = blank(curSess); settings.smcLog = log().concat([s]); }
+      return s;
     }
-    function list(){ return settings.btSessions || (settings.btSessions = []); }
-    function chips(name, items, sel, opt){
+    function touch(s){ s.updatedAt = Date.now(); saveSettings(); }
+    function shift(date, n){ var d = parseLocalDate(date); do { d.setDate(d.getDate() + n); } while(d.getDay() === 0 || d.getDay() === 6); return fmtDateLocal(d); }
+    function isWeekday(date){ var d = parseLocalDate(date).getDay(); return d > 0 && d < 6; }
+    function dayLabel(date){ var d = parseLocalDate(date); return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()] + " " + d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear(); }
+    function hm(min){ min = (min + 1440) % 1440; var h = Math.floor(min / 60), m = min % 60; return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m; }
+    function fmtN(v, d){ return v === null || v === undefined || !isFinite(v) ? "—" : v.toFixed(d === undefined ? 2 : d); }
+    function fmtR(v){ return v === null || v === undefined ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
+    function rCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
+    function numVal(v){ return v === null ? "" : String(v); }
+    function closed(date){ return /closed/.test(OT_DAYS_OFF[date] || ""); }
+    function chips(g, items, sel, e, opt){
       opt = opt || {};
       return items.map(function(it){
         var on = Array.isArray(sel) ? sel.indexOf(it) !== -1 : sel === it;
-        return '<button type="button" class="bt-chip sb-chip' + (on ? " on" : "") + (opt.cls ? " " + opt.cls(it) : "") +
-          '" aria-pressed="' + on + '" data-g="' + name + '" data-v="' + escapeHtml(it) + '">' + escapeHtml(opt.label ? opt.label(it) : it) + "</button>";
+        return '<button type="button" class="bt-chip' + (on ? " on" : "") + (opt.cls ? " " + opt.cls(it) : "") + '" aria-pressed="' + on + '" data-g="' + g + '"' +
+          (e === undefined || e === null ? "" : ' data-e="' + e + '"') + (opt.extra ? " " + opt.extra : "") + ' data-v="' + escapeHtml(it) + '">' + escapeHtml(opt.label ? opt.label(it) : it) + "</button>";
       }).join("");
     }
-    function fmt(n, d){ return n === null || !isFinite(n) ? "—" : n.toFixed(d === undefined ? 0 : d); }
-    function slotAge(slot){
-      if(!slot.formed || !st.date) return "";
-      var d = Math.round((new Date(st.date + "T00:00:00") - new Date(slot.formed + "T00:00:00")) / 86400000);
-      return d < 0 ? "formed after this date?" : d === 0 ? "formed today" : d + " day" + (d === 1 ? "" : "s") + " old";
+    function inp(k, val, ph, e, mode, cls){
+      return '<input type="text" class="' + (cls || "") + '" inputmode="' + (mode || "decimal") + '" data-k="' + k + '"' + (e === undefined || e === null ? "" : ' data-e="' + e + '"') +
+        ' value="' + escapeHtml(val) + '" placeholder="' + escapeHtml(ph || "") + '">';
     }
-    function render(){
-      var c = sbCalc(st);
-      st.session = sbSessionOf(st);
-      $("sb-session-auto").textContent = st.direction ? (sbTime(st.time) ? "Session: " + st.session + " (from the entry time)" : "Type the entry time — the session is set from it") : "";
-      $("sb-taken").innerHTML = chips("taken", SB_TAKEN, st.taken);
-      $("sb-bias").innerHTML = sbBiasRows(st).map(function(row, r){
-        var bz = sbBias(row.bias);
-        return '<div class="sb-bias-row"><div class="sb-bias-time"><input type="text" inputmode="numeric" placeholder="' + (r ? "09:30" : "08:40") + '" value="' + escapeHtml(row.time) +
-          '" data-btime="' + r + '" aria-label="Time of this read">' + (r ? '<button type="button" class="ghost small" data-g="biasDel" data-v="' + r + '" aria-label="Remove this update">✕</button>' : '<span class="hint">first read</span>') + "</div>" +
-          SB_TFS.map(function(t){
-            var v = row.bias[t];
-            var cls = v === "Bull" ? "bull" : v === "Bear" ? "bear" : v === "Weak bull" ? "bull weak" : v === "Weak bear" ? "bear weak" : "";
-            return '<button type="button" class="sb-tf ' + cls + '" data-g="tf" data-r="' + r + '" data-v="' + t + '">' + t + "<b>" + (v || "—") + "</b>" +
-              (v === "Weak bull" ? "<i>counts bearish</i>" : v === "Weak bear" ? "<i>counts bullish</i>" : "") + "</button>";
-          }).join("") + '<span class="sb-call">' + (bz.call ? "Bias: <strong>" + bz.call + "</strong>" + (bz.mixed ? ' <span class="sb-mixed">mixed: ' + bz.by + " decides, extra caution</span>" : "") :
-            (r ? "" : "Tap each timeframe: Bull → Weak bull → Bear → Weak bear → —")) + "</span></div>";
-      }).join("") + '<button type="button" class="ghost small sb-bias-add" data-g="biasAdd" data-v="1">+ Bias changed — add a new read</button>';
-      SB_SLOTS.forEach(function(sl){
-        var k = sl[0], slot = st.liq[k];
-        $("sb-liq-" + k).innerHTML = chips("liq-" + k, k.charAt(0) === "a" ? SB_HIGHS : SB_LOWS, slot.pools);
-        $("sb-liq-" + k + "-age").textContent = slotAge(slot);
-      });
-      $("sb-dir").innerHTML = chips("dir", ["No trade", "Buy", "Sell"], st.direction || "No trade");
-      $("sb-trend").textContent = st.direction ? c.trend : "";
-      $("sb-trend").className = "sb-trend " + (c.trend === "With trend" ? "with" : c.trend === "Counter trend" ? "counter" : "");
-      $("sb-trade").hidden = !st.direction; $("sb-result-set").hidden = !st.direction; $("sb-notrade").hidden = !!st.direction;
-      $("sb-conf").innerHTML = chips("conf", SB_CONFLUENCES, st.confluences);
-      var has = function(x){ return st.confluences.indexOf(x) !== -1; };
-      $("sb-sweep-row").hidden = !has("Liquidity sweep");
-      var slotLabel = function(k){ var t = sbSlotText(st.liq[k]); return sbSlotName(k) + (t ? ": " + t : ""); };
-      $("sb-sweep").innerHTML = chips("sweepSlot", SB_SLOT_KEYS, st.sweepSlot, { label: slotLabel });
-      $("sb-smt-row").hidden = !has("SMT");
-      $("sb-smt").innerHTML = chips("smt", SB_SMT_PAIRS, st.smt) + '<span class="sb-sep">on</span>' + chips("smtTf", ["5M", "15M", "1H", "4H"], st.smtTf);
-      $("sb-fvg-row").hidden = !(has("HTF FVG above/below") || has("Inside HTF FVG"));
-      $("sb-fvg").innerHTML = chips("fvgTf", ["15M", "30M", "1H", "4H", "1D"], st.fvgTfs);
-      $("sb-obst").innerHTML = chips("obst", SB_OBSTACLES, st.obstacles);
-      $("sb-confirm").innerHTML = chips("confirm", SB_CONFIRMS, st.confirms);
-      $("sb-slr").innerHTML = chips("slr", SB_SL_REASONS, st.slReason);
-      $("sb-tpt").innerHTML = chips("tpSlot", SB_SLOT_KEYS.concat(["other"]), st.tpSlot, { label: slotLabel });
-      $("sb-outcome").innerHTML = chips("outcome", SB_OUTCOMES, st.outcome, { cls: sbOutCls });
-      $("sb-grade").innerHTML = chips("grade", SB_GRADES, st.grade);
-      var rub = rubricFromSB(st);
-      $("sb-grade-hint").innerHTML = rub ? "Rubric says <strong>" + rub.grade + "</strong>" + (rub.miss.length ? " — " + escapeHtml(rub.miss.join(", ")) : " — everything lines up") +
-        (st.grade && st.grade !== rub.grade ? ". You picked " + escapeHtml(st.grade) + "." : "") : "";
-      $("sb-mfe-open").innerHTML = chips("mfeOpen", ["Still running"], st.mfeOpen ? "Still running" : "");
-      $("sb-be-hint").textContent = c.bePrice !== null ? "= SL to BE when price reached " + c.bePrice.toFixed(2) : "Pips in profit from your entry";
-      $("sb-beclose-label").textContent = st.direction === "Sell" ? "Highest price after BE (only if it came close)" : "Lowest price after BE (only if it came close)";
-      $("sb-beclose-hint").textContent = c.beGap === null ? "The wick's " + (st.direction === "Sell" ? "high" : "low") + " closest to your entry, not the BE price itself. Leave empty if it never came close." :
-        c.beGap <= 0 ? "The chart touched your BE line — you'd have been out at BE." :
-        "Stayed " + c.beGap.toFixed(1) + " pips from BE" + (st.direction === "Sell" ? " on the chart. Sells close on the ask, so the spread (~3 pips) counts against this." : " (buys close on the bid, which is the chart price).") +
-        (c.beGap <= 5 ? " Close call." : "");
-      renderMates();
-      if(typeof showDraft === "function") showDraft();
-      var todo = sbTodo(st);
-      $("sb-todo-now").textContent = st.direction && todo.length ? "Not finished yet: " + todo.join(", ") + ". You can save now and finish it later." : "";
-      $("sb-readout").innerHTML = "<span>SL <strong>" + fmt(c.slPips) + " pips</strong></span><span>TP <strong>" + fmt(c.tpPips) +
-        " pips</strong></span><span>R:R <strong>" + (c.rr === null ? "—" : "1:" + c.rr.toFixed(2)) + "</strong></span>";
-    }
-    function readInputs(){
-      st.date = $("sb-date").value; st.story = $("sb-story").value; st.poolsNote = $("sb-pools-note").value;
-      Array.prototype.forEach.call(form.querySelectorAll("input[data-btime]"), function(inp){ var r = +inp.dataset.btime; if(r) { if(st.biasUpdates[r - 1]) st.biasUpdates[r - 1].time = inp.value.trim(); } else st.biasTime = inp.value.trim(); });
-      SB_SLOT_KEYS.forEach(function(k){ st.liq[k].price = num($("sb-liq-" + k + "-price").value); st.liq[k].formed = $("sb-liq-" + k + "-formed").value; });
-      ["entry", "sl", "tp", "mfe", "mae", "beAt", "beClose"].forEach(function(k){ st[k] = num($("sb-" + k).value); });
-      st.time = $("sb-time").value.trim(); st.exitTime = $("sb-exit-time").value.trim();
-      st.plan = $("sb-plan").value; st.notes = $("sb-notes").value;
-      if(!st.direction){ st.time = $("sb-nt-time").value.trim(); st.notes = $("sb-nt-why").value; }
-    }
-    function writeInputs(){
-      $("sb-date").value = st.date; $("sb-story").value = st.story; $("sb-pools-note").value = st.poolsNote;
-      SB_SLOT_KEYS.forEach(function(k){ $("sb-liq-" + k + "-price").value = st.liq[k].price === null ? "" : st.liq[k].price; $("sb-liq-" + k + "-formed").value = st.liq[k].formed; });
-      ["entry", "sl", "tp", "mfe", "mae", "beAt", "beClose"].forEach(function(k){ $("sb-" + k).value = st[k] === null ? "" : st[k]; });
-      $("sb-time").value = st.time; $("sb-exit-time").value = st.exitTime; $("sb-plan").value = st.plan; $("sb-notes").value = st.notes;
-      $("sb-nt-time").value = st.direction ? "" : st.time; $("sb-nt-why").value = st.direction ? "" : st.notes;
-    }
-    // ---- unsaved work is never lost ----
-    // Everything typed is kept as a draft per day in this browser until it's saved.
-    var DRAFT_KEY = "tj-sb-drafts";
-    function drafts(){ try{ return JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}") || {}; }catch(e){ return {}; } }
-    function putDrafts(d){ try{ localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); }catch(e){} }
-    var SHARED = ["story", "poolsNote", "bias", "biasTime", "biasUpdates", "liq"];
-    function sharedKey(x){ return JSON.stringify(SHARED.map(function(k){ return x[k]; })); }
-    function savedFor(date){ return list().filter(function(x){ return x.date === date; }).sort(function(a, b){ return b.updatedAt - a.updatedAt; })[0] || null; }
-    function saveDraft(){
-      if(!st || !st.date) return;
-      var d = drafts(), saved = editing ? list().filter(function(x){ return x.id === editing; })[0] : savedFor(st.date);
-      var changed = !saved ? !!(st.story.trim() || st.direction) : (sharedKey(saved) !== sharedKey(st) || (editing && JSON.stringify(normalizeSB(saved)) !== JSON.stringify(normalizeSB(st))) || (!editing && !!st.direction));
-      if(changed) d[st.date] = { at: Date.now(), editing: editing, st: st }; else delete d[st.date];
-      putDrafts(d); showDraft();
-    }
-    function clearDraft(date){ var d = drafts(); delete d[date]; putDrafts(d); }
-    function showDraft(){
-      var el = $("sb-draft"); if(!el) return;
-      var d = drafts(), mine = d[st && st.date];
-      var others = Object.keys(d).filter(function(k){ return !st || k !== st.date; }).sort();
-      var html = "";
-      if(mine && sharedKey(mine.st) !== sharedKey(st)){
-        html += '<div><strong>Unsaved changes for ' + escapeHtml(mine.st.date) + "</strong> from " + new Date(mine.at).toTimeString().slice(0, 5) +
-          ' <button type="button" class="ghost small" data-draft="' + escapeHtml(mine.st.date) + '">Restore them</button></div>';
-      }
-      if(others.length) html += '<div>Unsaved work on ' + others.map(function(k){ return '<button type="button" class="ghost small" data-draft="' + escapeHtml(k) + '">' + escapeHtml(k) + "</button>"; }).join(" ") + "</div>";
-      el.innerHTML = html; el.hidden = !html;
-    }
-    $("sb-draft").addEventListener("click", function(ev){
-      var b = ev.target.closest("[data-draft]"); if(!b) return;
-      var dr = drafts()[b.dataset.draft]; if(!dr) return;
-      editing = dr.editing && list().some(function(x){ return x.id === dr.editing; }) ? dr.editing : null;
-      st = normalizeSB(dr.st); writeInputs(); render(); err("");
-      $("sb-save").textContent = editing ? "Save changes" : "Save"; $("sb-cancel").hidden = !editing;
-      showDraft();
-    });
-    // Open an entry for editing. Same day: keep what's been typed for the day
-    // (story, bias, pools are shared), so a newer narration isn't replaced.
-    function loadEntry(x){
-      readInputs(); saveDraft();
-      var cur = st, sameDay = cur && cur.date === x.date;
-      editing = x.id; st = normalizeSB(JSON.parse(JSON.stringify(x)));
-      if(sameDay) SHARED.forEach(function(k){ st[k] = JSON.parse(JSON.stringify(cur[k])); });
-      writeInputs(); render(); err(""); showDraft();
-      $("sb-save").textContent = "Save changes"; $("sb-cancel").hidden = false;
+    function resultCls(it){ return it === "TP" ? "ot-tp" : it === "SL" ? "ot-sl" : it === "BE" ? "ot-be" : ""; }
+    function dirCls(it){ return it === "Buy" ? "ot-buy" : "ot-sell"; }
+    function biasCls(it){ return /bull/i.test(it) ? "ot-buy" : "ot-sell"; }
+    function slotName(s, k){ var t = sbSlotText(s.liq[k]); return SLOT_LABEL[k] + (t ? " · " + t : ""); }
+
+    // ----- status of a session -----
+    function status(s){
+      if(!s) return { cls: "ot-none", text: "Not tested" };
+      var c = smcCalc(s);
+      if(s.noSetup) return { cls: "ot-none", text: "No setup" };
+      var rs = c.list.filter(Boolean).map(function(x){ return x.r; }).filter(function(r){ return r !== null; });
+      var n = s.entries.filter(function(e){ return e.result; }).length;
+      if(!n) return smEntryUsed(s.entries[0] || normalizeSmcEntry({})) || s.story || SB_TFS.some(function(t){ return s.bias[t]; }) ? { cls: "todo", text: "In progress" } : { cls: "ot-none", text: "Not tested" };
+      var tot = rs.length ? sum(rs) : 0;
+      return { cls: tot > 0 ? "ok" : tot < 0 ? "bad" : "ot-none", text: n + " trade" + (n === 1 ? "" : "s") + " · " + fmtR(tot) + (c.stopped ? " · stopped" : "") };
     }
 
-    var MULTI = { conf: "confluences", smt: "smt", fvgTf: "fvgTfs", obst: "obstacles", confirm: "confirms" };
-    var ONE_TOGGLE = { mfeOpen: 1 };
-    var ONE = { session: "session", taken: "taken", sweepSlot: "sweepSlot", smtTf: "smtTf", slr: "slReason", tpSlot: "tpSlot", outcome: "outcome", grade: "grade" };
-    form.addEventListener("click", function(ev){
-      var b = ev.target.closest("button[data-g]"); if(!b) return;
-      readInputs();
-      var g = b.dataset.g, v = b.dataset.v;
-      if(g === "tf"){ var cyc = [""].concat(SB_BIAS_STATES), r = +b.dataset.r || 0, tb = r ? st.biasUpdates[r - 1].bias : st.bias;
-        tb[v] = cyc[(cyc.indexOf(tb[v]) + 1) % cyc.length]; }
-      else if(g === "biasAdd"){ var rowsNow = sbBiasRows(st); st.biasUpdates.push({ time: "", bias: JSON.parse(JSON.stringify(rowsNow[rowsNow.length - 1].bias)) }); }
-      else if(g === "biasDel"){ st.biasUpdates.splice(+v - 1, 1); }
-      else if(g.indexOf("liq-") === 0){ var lk = g.slice(4), lp = st.liq[lk].pools, li = lp.indexOf(v); if(li === -1) lp.push(v); else lp.splice(li, 1);
-        var ord = lk.charAt(0) === "a" ? SB_HIGHS : SB_LOWS; lp.sort(function(a, b){ return ord.indexOf(a) - ord.indexOf(b); }); }
-      else if(g === "dir"){ var wasNo = !st.direction; st.direction = v === "No trade" ? "" : v;
-        if(wasNo !== !st.direction){ writeInputs(); } }
-      else if(ONE_TOGGLE[g]) st.mfeOpen = !st.mfeOpen;
-      else if(MULTI[g]){
-        var arr = st[MULTI[g]], i = arr.indexOf(v);
-        if(g === "obst" && v === "None"){ st.obstacles = i === -1 ? ["None"] : []; }
-        else if(g === "smt"){
-          // per pair it's either swept or held, never both
-          var pair = v.split(" ")[0];
-          st.smt = st.smt.filter(function(x){ return x.split(" ")[0] !== pair; });
-          if(i === -1) st.smt.push(v);
-          st.smt.sort(function(a, b){ return SB_SMT_PAIRS.indexOf(a) - SB_SMT_PAIRS.indexOf(b); });
-        }
-        else {
-          if(i === -1) arr.push(v); else arr.splice(i, 1);
-          if(g === "obst") st.obstacles = st.obstacles.filter(function(x){ return x !== "None"; });
-        }
+    // ----- render the day -----
+    function renderTabs(){
+      $("sm-tabs").innerHTML = SM_SESSIONS.map(function(x){
+        var o = smOpen(curDate, x), st = status(find(curDate, x));
+        return '<button type="button" role="tab" class="sm-tab' + (x === curSess ? " on" : "") + '" aria-selected="' + (x === curSess) + '" data-sess="' + x + '">' +
+          "<strong>" + NAMES[x] + "</strong><span>" + hm(o) + "–" + hm(o + 180) + '</span><span class="rv-pill ' + st.cls + '">' + escapeHtml(st.text) + "</span></button>";
+      }).join("");
+    }
+    function renderDay(){
+      $("sm-date").value = curDate;
+      $("sm-date-label").textContent = dayLabel(curDate);
+      var off = OT_DAYS_OFF[curDate] || (!isWeekday(curDate) ? "Weekend — no sessions" : "");
+      $("sm-closed").hidden = !off; $("sm-closed").textContent = off;
+      renderTabs(); renderSession();
+    }
+    function prevSession(){
+      var i = SM_SESSIONS.indexOf(curSess);
+      return i > 0 ? find(curDate, SM_SESSIONS[i - 1]) : find(shift(curDate, -1), "NY");
+    }
+    function renderSession(){
+      var saved = find(curDate, curSess), s = saved || blank(curSess), o = smOpen(curDate, curSess), c = smcCalc(s);
+      var call = c.call, bTxt = !call.call ? "No bias read yet" : "Bias: <strong>" + call.call + "</strong>" + (call.mixed ? ' <span class="ot-warn">tied — the ' + call.by + " decides, take extra care</span>" : "");
+      var hasRead = SB_TFS.some(function(t){ return s.bias[t]; }) || SB_SLOT_KEYS.some(function(k){ return s.liq[k].pools.length || s.liq[k].price !== null; });
+      var prev = prevSession();
+      var h = '<div class="sm-head"><div><strong>' + NAMES[curSess] + "</strong> " +
+        '<span class="ot-times">on the chart ' + hm(o - 20) + " · window " + hm(o) + "–" + hm(o + 180) + " · hard cut " + hm(o + 180) + "</span></div></div>";
+      if(c.stopped) h += '<div class="sm-banner bad"><strong>2 losses — session done.</strong> Leave the chart and come back for the next session.</div>';
+      // 1 · before the session
+      h += '<div class="ot-step">1 · Before the session <span class="hint">(from ' + hm(o - 20) + ")</span></div>" +
+        (!hasRead && prev && (SB_TFS.some(function(t){ return prev.bias[t]; }) || SB_SLOT_KEYS.some(function(k){ return prev.liq[k].pools.length; })) ?
+          '<div class="form-actions"><button type="button" class="ghost small" data-act="copyprev">Start from the ' + NAMES[prev.session] + (prev.date !== curDate ? " (" + prev.date + ")" : "") + " read</button></div>" : "") +
+        '<div class="sm-grid"><div><span class="label sm-lbl">Bias per timeframe</span>' +
+        SB_TFS.map(function(t){ return '<div class="sm-bias"><span class="sm-tf">' + t + '</span><div class="bt-chips">' + chips("bias", SB_BIAS_STATES, s.bias[t], null, { cls: biasCls, extra: 'data-tf="' + t + '"' }) + "</div></div>"; }).join("") +
+        '<div class="ot-calc" data-calc="bias">' + bTxt + "</div></div>" +
+        '<div><span class="label sm-lbl">Liquidity pools</span>' +
+        ["a2", "a1", "b1", "b2"].map(function(k){
+          var sl = s.liq[k], pools = k.charAt(0) === "a" ? SB_HIGHS : SB_LOWS;
+          return '<div class="sm-slot"><div class="sm-slot-h"><span>' + SLOT_LABEL[k] + "</span>" + inp("liqPrice", numVal(sl.price), "price", null, "decimal", "sm-price") .replace('data-k="liqPrice"', 'data-k="liqPrice" data-slot="' + k + '"') + "</div>" +
+            '<div class="bt-chips">' + chips("pool", pools, sl.pools, null, { extra: 'data-slot="' + k + '"' }) + "</div></div>";
+        }).join("") + "</div></div>" +
+        '<div class="ot-row"><span class="label">HTF FVGs marked (fresh, high value)</span><input type="text" data-k="fvgs" value="' + escapeHtml(s.fvgs) + '" placeholder="e.g. 1H FVG 2641–2645 below, 4H FVG 2668 above"></div>' +
+        '<div class="ot-row"><span class="label">News</span><input type="text" data-k="news" value="' + escapeHtml(s.news) + '" placeholder="e.g. CPI 15:30 — or none"></div>' +
+        '<div class="ot-row"><span class="label">The plan</span><div class="bt-chips">' + chips("plan", SM_PLANS, s.plan) + "</div></div>" +
+        '<div class="ot-row"><span class="label">What I see — the story</span><textarea data-k="story" class="bts-story" rows="5" placeholder="' + hm(o - 20) + " XAU bullish on 1H, Asia high above… SKIP: lines for setups you passed on" + '">' + escapeHtml(s.story) + "</textarea>" +
+        '<div class="sb-note-row field-gap"><input type="text" id="sm-note-time" inputmode="numeric" placeholder="' + hm(o + 10) + '" aria-label="Chart time"><input type="text" id="sm-note-text" placeholder="Quick note at this chart time…" aria-label="Note"><button type="button" class="ghost small" data-act="note">Add</button></div></div>';
+      // 2 · trades
+      h += '<div class="ot-step">2 · Trades in the window <span class="hint">(' + hm(o - 20) + "–" + hm(o + 180) + ")</span></div>" +
+        '<div class="ot-row"><div class="bt-chips"><button type="button" class="bt-chip' + (!s.noSetup ? " on" : "") + '" data-act="trade">Took trades</button>' +
+        '<button type="button" class="bt-chip' + (s.noSetup ? " on" : "") + '" data-act="nosetup">No setup in the window</button></div></div>';
+      if(s.noSetup) h += '<div class="ot-row"><span class="label">Why no setup</span><div class="bt-chips">' + chips("reason", SM_REASONS, s.reason) + "</div></div>";
+      else {
+        var entries = s.entries.length ? s.entries : [normalizeSmcEntry({})];
+        h += entries.map(function(e, i){ return entryBlock(s, e, i, c.list[i]); }).join("") +
+          (c.stopped ? '<div class="form-actions"><span class="hint">Two losses — no more entries this session.</span><button type="button" class="ghost small" data-act="add">Log one anyway (rule break)</button></div>' : '<div class="form-actions"><button type="button" class="ghost small" data-act="add">+ Add another trade</button></div>');
       }
-      else if(ONE[g]) st[ONE[g]] = st[ONE[g]] === v && g !== "session" && g !== "taken" ? "" : v;
-      render();
-    });
-    form.addEventListener("input", function(ev){ if(/sb-(entry|sl|tp|beAt|beClose|mfe|mae|exit-time)$/.test(ev.target.id)){ readInputs(); render(); } });
-    var draftT = null;
-    form.addEventListener("input", function(){ clearTimeout(draftT); draftT = setTimeout(function(){ readInputs(); saveDraft(); }, 400); });
-    form.addEventListener("click", function(ev){ if(ev.target.closest("button[data-g]")) setTimeout(saveDraft, 0); });
-    form.addEventListener("change", function(ev){ if(/^sb-liq-..-formed$/.test(ev.target.id) || ev.target.id === "sb-date"){ readInputs(); SB_SLOT_KEYS.forEach(function(k){ $("sb-liq-" + k + "-age").textContent = slotAge(st.liq[k]); }); } });
-    // Prefill from the latest log of the same date: bias, pools and story carry on.
-    function contextFor(date){
-      var same = list().filter(function(x){ return x.date === date; }).sort(function(a, b){ return b.createdAt - a.createdAt; })[0];
-      // the same day: carry on with it; a new day starts clean
-      return same ? { date: date, taken: same.taken, bias: same.bias, biasTime: same.biasTime, biasUpdates: same.biasUpdates, liq: same.liq, poolsNote: same.poolsNote, story: same.story } : { date: date };
+      h += '<div class="sm-banner">Hard cut at <strong>' + hm(o + 180) + "</strong>. Still in a trade? Manage it to risk-free, then leave the chart.</div>" +
+        (saved ? '<div class="form-actions"><button type="button" class="ghost small danger" data-act="clear">' + (armed === "clear" ? "Tap again to clear this session" : "Clear session") + "</button></div>" : "");
+      $("sm-session").innerHTML = h;
     }
-    $("sb-date").addEventListener("change", function(){ if(editing) return; var prevDate = st.date; readInputs(); var keep = JSON.parse(JSON.stringify(st)); keep.date = prevDate;
-      (function(){ var cur = st; st = normalizeSB(keep); saveDraft(); st = cur; })(); var keepStory = st.story; st = blank(contextFor(st.date)); st.story = keepStory; writeInputs(); render(); });
-    function err(t){ var e = $("sb-error"); e.textContent = t || ""; e.hidden = !t; }
-    form.addEventListener("submit", function(ev){
-      ev.preventDefault(); readInputs();
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(st.date)) return err("Pick the date on the chart.");
-      if(st.direction){
-        if(st.entry === null || st.sl === null) return err("A trade needs at least the entry and the SL.");
-        var c = sbCalc(st); if(!(c.slPips > 0)) return err("The SL is on the wrong side for a " + st.direction.toLowerCase() + ".");
-        if(st.tp !== null && !(c.tpPips > 0)) return err("The TP is on the wrong side for a " + st.direction.toLowerCase() + ".");
-      } else if(!st.notes.trim()) return err("No trade: say why not (one line is enough).");
-      err("");
-      var rec = normalizeSB(Object.assign({}, st, { updatedAt: Date.now() }));
-      rec.session = sbSessionOf(rec);
-      var sameSession = function(x){ return x.date === rec.date && x.id !== editing; };
-      var mates = list().filter(sameSession);
-      // Bias, pools and story belong to the day: keep every entry and no-trade note in step.
-      settings.btSessions = list().map(function(x){ return sameSession(x) ? syncSession(x, rec) : x; });
-      if(editing){ rec.createdAt = (list().filter(function(x){ return x.id === editing; })[0] || {}).createdAt || Date.now(); rec.id = editing;
-        settings.btSessions = list().map(function(x){ return x.id === editing ? rec : x; }); }
-      else { rec.id = makeId(); rec.createdAt = Date.now(); settings.btSessions = list().concat([rec]); }
-      saveSettings();
-      editing = null;
-      afterSave(rec);
-    });
-    function syncSession(x, rec){
-      return normalizeSB(Object.assign({}, x, { bias: rec.bias, biasTime: rec.biasTime, biasUpdates: rec.biasUpdates, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story, updatedAt: Date.now() }));
+    function entryCalc(s, e, c){
+      if(!c) return "";
+      var bits = [];
+      if(c.rel !== null) bits.push(c.rel < 0 ? "<strong>" + (-c.rel) + " min</strong> before the open" : "<strong>" + c.rel + " min</strong> after the open");
+      if(c.trend) bits.push("<strong>" + c.trend + "</strong>" + (c.tied ? " (tied bias)" : ""));
+      if(c.riskPips) bits.push("Risk <strong>" + fmtN(c.riskPips, 0) + " pips</strong>");
+      bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
+      if(e.result) bits.push('Result <strong class="' + rCls(c.r) + '">' + (e.result === "Still open" ? "open" : fmtR(c.r)) + "</strong>");
+      var lines = '<div>' + bits.join(" · ") + "</div>";
+      if(c.rule) lines += '<div>Rule: ' + e.poiTf + " POI → <strong>" + c.rule + "</strong> confirmation" + (c.ruleOk === "Followed" ? ' <span class="pos">✓ followed</span>' : c.ruleOk === "Different" ? ' <span class="ot-warn">— you used ' + e.confirmTf + "</span>" : "") + "</div>";
+      if(c.rubric) lines += "<div>Rubric says <strong>" + c.rubric.grade + "</strong>" + (c.rubric.miss.length ? " — " + escapeHtml(c.rubric.miss.join(", ")) : "") + (e.grade && e.grade !== c.rubric.grade ? ' <span class="ot-warn">(you picked ' + e.grade + ")</span>" : "") + "</div>";
+      if(c.flags.length) lines += '<div class="neg">Rule break: ' + c.flags.join(" and ") + "</div>";
+      if(c.warn) lines += '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>";
+      return lines;
     }
-    // keep the session context for the next entry
-    function afterSave(rec){
-      clearDraft(rec.date);
-      st = blank({ date: rec.date, session: rec.session, taken: rec.taken, bias: rec.bias, biasTime: rec.biasTime, biasUpdates: rec.biasUpdates, liq: rec.liq, poolsNote: rec.poolsNote, story: rec.story });
-      writeInputs(); render(); renderLog();
-      $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true;
-      $("sb-saved").hidden = false; setTimeout(function(){ $("sb-saved").hidden = true; }, 1800);
+    function entryBlock(s, e, i, c){
+      var label = (["1st", "2nd", "3rd"][i] || (i + 1) + "th") + " trade";
+      return '<div class="ot-entry' + (c && c.flags.length ? " sm-broke" : "") + '" data-e="' + i + '">' +
+        '<div class="ot-entry-head"><strong>' + label + '</strong><span class="sm-acts">' +
+          (e.taken === "Taken live" && e.dir ? '<button type="button" class="ghost small" data-act="copy" data-e="' + i + '">' + (e.copiedAt ? "Copied ✓ again" : "Copy to Trade Log") + "</button>" : "") +
+          (s.entries.length > 1 || smEntryUsed(e) ? '<button type="button" class="ghost small danger" data-act="del" data-e="' + i + '">' + (armed === "del|" + i ? "Tap again to remove" : "Remove") + "</button>" : "") + "</span></div>" +
+        '<div class="ot-prices sm-top"><label>Entry time ' + inp("time", e.time, hm(smOpen(curDate, curSess) + 25), i, "numeric") + '</label><div class="sm-chiprow"><span class="label">This was</span><div class="bt-chips">' + chips("taken", SB_TAKEN, e.taken, i) + "</div></div></div>" +
+        '<div class="ot-row"><span class="label">Direction</span><div class="bt-chips">' + chips("dir", DIRECTIONS, e.dir, i, { cls: dirCls }) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Trading from — liquidity swept</span><div class="bt-chips">' + chips("sweep", ["a2", "a1", "b1", "b2"], e.sweep, i, { label: function(k){ return slotName(s, k); } }) + "</div></div>" +
+        '<div class="ot-row"><span class="label">POI · timeframe</span><div class="bt-chips">' + chips("poi", SM_POIS, e.poi, i) + '<span class="ot-sep"></span>' + chips("poiTf", SM_POI_TFS, e.poiTf, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">SMT · timeframe</span><div class="bt-chips">' + chips("smt", SB_SMT_PAIRS, e.smt, i) + '<span class="ot-sep"></span>' + chips("smtTf", SM_SMT_TFS, e.smtTf, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Confirmation · timeframe</span><div class="bt-chips">' + chips("confirm", SM_CONFIRMS, e.confirm, i) + '<span class="ot-sep"></span>' +
+          chips("confirmTf", SM_CONFIRM_TFS, e.confirmTf, i, { cls: function(t){ return c && c.rule === t ? "sm-sugg" : ""; } }) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Grade</span><div class="bt-chips">' + chips("grade", SB_GRADES, e.grade, i) + "</div></div>" +
+        '<div class="ot-prices"><label>Entry ' + inp("price", numVal(e.price), "", i) + "</label><label>SL " + inp("sl", numVal(e.sl), "", i) + "</label><label>TP " + inp("tp", numVal(e.tp), "", i) + "</label></div>" +
+        '<div class="ot-row"><span class="label">TP at</span><div class="bt-chips">' + chips("tpAt", SM_TPAT, e.tpAt, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Result</span><div class="bt-chips">' + chips("result", SM_RESULTS, e.result, i, { cls: resultCls }) + "</div></div>" +
+        (e.result === "Closed early" ? '<div class="ot-prices"><label>Exit price ' + inp("exit", numVal(e.exit), "", i) + "</label></div>" : "") +
+        '<div class="ot-prices"><label>Max pips in favour ' + inp("mfe", numVal(e.mfe), "how far it ran", i) + "</label><label>Max pips against " + inp("mae", numVal(e.mae), "worst heat", i) + "</label></div>" +
+        '<div class="ot-row"><input type="text" data-k="note" data-e="' + i + '" value="' + escapeHtml(e.note) + '" placeholder="Note on this trade (management, mistakes…)"></div>' +
+        '<div class="ot-calc" data-calc="e' + i + '">' + entryCalc(s, e, c) + "</div></div>";
     }
-    // Entries already saved in the session on the form, so a 2nd/3rd entry builds on the story.
-    function renderMates(){
-      var mates = list().filter(function(x){ return x.date === st.date && x.id !== editing && (x.direction || x.notes || x.time); })
-        .sort(function(a, b){ return (a.time || "") < (b.time || "") ? -1 : (a.time || "") > (b.time || "") ? 1 : a.createdAt - b.createdAt; });
-      var box = $("sb-mates");
-      $("sb-entry-no").textContent = st.direction ? " — entry " + (editing ? (list().filter(function(x){ return x.date === st.date && x.direction; })
-        .sort(function(a, b){ return (a.time || "") < (b.time || "") ? -1 : (a.time || "") > (b.time || "") ? 1 : a.createdAt - b.createdAt; })
-        .map(function(x){ return x.id; }).indexOf(editing) + 1 || mates.length + 1) : mates.length + 1) : "";
-      if(!mates.length){ box.hidden = true; box.innerHTML = ""; return; }
-      box.hidden = false;
-      box.innerHTML = "<strong>Already logged today:</strong>" + mates.map(function(x, i){
-        var c = sbCalc(x);
-        if(!x.direction) return '<div class="sb-mate" data-id="' + escapeHtml(x.id) + '"><span>' + escapeHtml((x.time ? x.time + " " : "") + sbSessionOf(x)) + ' · <span class="sb-out o-open">No trade</span> ' + escapeHtml((x.notes || "").slice(0, 60)) +
-          '</span><button type="button" class="ghost small" data-mate="' + escapeHtml(x.id) + '">Edit</button></div>';
-        return '<div class="sb-mate" data-id="' + escapeHtml(x.id) + '"><span>' + escapeHtml(sbSessionOf(x)) + " · " + x.direction + " " + (x.entry !== null ? x.entry : "") + (x.time ? " @ " + escapeHtml(x.time) : "") +
-          (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") + '</span><button type="button" class="ghost small" data-mate="' + escapeHtml(x.id) + '">Edit</button></div>';
-      }).join("") + '<div class="hint">The story, bias and pools above are shared by the whole day. Fill the trade below for the next entry.</div>';
+    // While typing: only the worked-out bits change, so the field keeps focus.
+    function refreshCalc(){
+      var s = find(curDate, curSess); if(!s) return;
+      var c = smcCalc(s);
+      s.entries.forEach(function(e, i){ var el = view.querySelector('[data-calc="e' + i + '"]'); if(el) el.innerHTML = entryCalc(s, e, c.list[i]); });
+      renderTabs();
     }
-    $("sb-mates").addEventListener("click", function(ev){
-      var b = ev.target.closest("button[data-mate]"); if(!b) return;
-      var x = list().filter(function(y){ return y.id === b.dataset.mate; })[0]; if(!x) return;
-      loadEntry(x);
-      $("sb-dir").scrollIntoView({ block: "center" });
-    });
-    $("sb-next").addEventListener("click", function(){
-      readInputs(); saveDraft();
-      var nd = new Date(st.date + "T00:00:00"); do { nd.setDate(nd.getDate() + 1); } while(nd.getDay() === 6 || nd.getDay() === 0);
-      var nds = nd.getFullYear() + "-" + String(nd.getMonth() + 1).padStart(2, "0") + "-" + String(nd.getDate()).padStart(2, "0");
-      var next = blank(Object.assign(contextFor(nds), list().some(function(x){ return x.date === nds; }) ? {} : { taken: st.taken, bias: sbBiasRows(st).slice(-1)[0].bias }));
-      editing = null; st = next; writeInputs(); render(); err("");
-      $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true;
-    });
-    // Quick timestamped note: appends "09:40 — text" to the day's story.
-    function addNote(){
-      var t = sbTime($("sb-note-time").value) || $("sb-note-time").value.trim(), txt = $("sb-note-text").value.trim();
-      if(!txt) return;
-      var cur = $("sb-story").value.replace(/\s+$/, "");
-      $("sb-story").value = (cur ? cur + "\n" : "") + (t ? t + " — " : "") + txt;
-      $("sb-note-text").value = ""; $("sb-note-text").focus();
-      readInputs();
-    }
-    $("sb-note-add").addEventListener("click", addNote);
-    $("sb-note-text").addEventListener("keydown", function(ev){ if(ev.key === "Enter"){ ev.preventDefault(); addNote(); } });
-    $("sb-clear").addEventListener("click", function(){ readInputs(); saveDraft(); editing = null; st = blank({ date: st.date, taken: st.taken }); writeInputs(); render(); err(""); $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true; });
-    $("sb-cancel").addEventListener("click", function(){ readInputs(); saveDraft(); editing = null; st = blank(contextFor(st.date)); writeInputs(); render(); $("sb-save").textContent = "Save"; $("sb-cancel").hidden = true; });
+    function entryAt(s, i){ while(s.entries.length <= i) s.entries.push(normalizeSmcEntry({})); return s.entries[i]; }
+    var SESSION_ONE = { plan: SM_PLANS, reason: SM_REASONS };
+    var ENTRY_ONE = { taken: SB_TAKEN, dir: DIRECTIONS, sweep: SB_SLOT_KEYS, poi: SM_POIS, poiTf: SM_POI_TFS, smtTf: SM_SMT_TFS, confirm: SM_CONFIRMS, confirmTf: SM_CONFIRM_TFS, grade: SB_GRADES, tpAt: SM_TPAT, result: SM_RESULTS };
+    var NUM_KEYS = { price: 1, sl: 1, tp: 1, exit: 1, mfe: 1, mae: 1 };
+    function rerender(){ var y = window.scrollY; renderSession(); renderTabs(); statsSoon(); window.scrollTo(0, y); }
 
-    // ---- log + stats ----
-    function rowStats(rows){
-      var t = rows.filter(function(x){ return x.direction; });
-      var w = 0, l = 0, be = 0, R = 0, nR = 0;
-      t.forEach(function(x){ var c = sbCalc(x); if(x.outcome === "TP hit") w++; else if(x.outcome === "SL hit") l++; else if(x.outcome === "BE") be++;
-        if(c.r !== null){ R += c.r; nR++; } });
-      return { n: t.length, w: w, l: l, be: be, wr: (w + l) ? w / (w + l) * 100 : null, R: R, nR: nR };
+    $("sm-tabs").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-sess]"); if(!b) return;
+      curSess = b.dataset.sess; armed = ""; renderTabs(); renderSession();
+    });
+    $("sm-session").addEventListener("click", function(ev){
+      var btn = ev.target.closest("button"); if(!btn) return;
+      var act = btn.dataset.act, g = btn.dataset.g, v = btn.dataset.v;
+      if(act !== "clear" && act !== "del") armed = "";
+      if(g){
+        var s = rec();
+        if(btn.dataset.e !== undefined){
+          var e = entryAt(s, +btn.dataset.e);
+          if(g === "smt"){ var k = e.smt.indexOf(v); if(k === -1) e.smt.push(v); else e.smt.splice(k, 1); }
+          else if(ENTRY_ONE[g]){
+            e[g] = e[g] === v ? (g === "taken" ? "Backtest" : "") : v;
+            // Suggest the confirmation timeframe from the POI timeframe.
+            if(g === "poiTf" && e.poiTf && !e.confirmTf && SM_CONFIRM_RULE[e.poiTf]) e.confirmTf = SM_CONFIRM_RULE[e.poiTf];
+          }
+        } else if(g === "bias"){ var tf = btn.dataset.tf; s.bias[tf] = s.bias[tf] === v ? "" : v; }
+        else if(g === "pool"){ var sl = s.liq[btn.dataset.slot], j = sl.pools.indexOf(v); if(j === -1) sl.pools.push(v); else sl.pools.splice(j, 1); }
+        else if(SESSION_ONE[g]) s[g] = s[g] === v ? "" : v;
+        touch(s); rerender(); return;
+      }
+      if(act === "copyprev"){
+        var p = prevSession(), s1 = rec(); if(!p) return;
+        s1.bias = JSON.parse(JSON.stringify(p.bias)); s1.liq = JSON.parse(JSON.stringify(p.liq)); if(!s1.fvgs) s1.fvgs = p.fvgs;
+        touch(s1); rerender(); return;
+      }
+      if(act === "note"){
+        var t = sbTime($("sm-note-time").value), txt = $("sm-note-text").value.trim(); if(!txt) return;
+        var s2 = rec(); s2.story = (s2.story.trim() ? s2.story.replace(/\s+$/, "") + "\n" : "") + (t ? t + " " : "") + txt;
+        touch(s2); rerender(); var n = $("sm-note-text"); if(n) n.focus(); return;
+      }
+      if(act === "trade" || act === "nosetup"){ var s3 = rec(); s3.noSetup = act === "nosetup"; touch(s3); rerender(); return; }
+      if(act === "add"){ var s4 = rec(); entryAt(s4, Math.max(1, s4.entries.length)); touch(s4); rerender(); return; }
+      if(act === "del"){
+        if(armed !== "del|" + btn.dataset.e){ armed = "del|" + btn.dataset.e; rerender(); return; }
+        armed = ""; var s5 = rec(); s5.entries.splice(+btn.dataset.e, 1); touch(s5); rerender(); return;
+      }
+      if(act === "clear"){
+        if(armed !== "clear"){ armed = "clear"; rerender(); return; }
+        armed = ""; settings.smcLog = log().filter(function(x){ return !(x.date === curDate && x.session === curSess); }); saveSettings(); rerender(); return;
+      }
+      if(act === "copy"){
+        var s6 = find(curDate, curSess); if(!s6) return;
+        var e6 = s6.entries[+btn.dataset.e]; if(!e6) return;
+        e6.copiedAt = Date.now(); touch(s6);
+        openTradeFromSmc(s6, e6);
+      }
+    });
+    $("sm-session").addEventListener("input", function(ev){
+      var t = ev.target, k = t.dataset.k; if(!k) return;
+      var s = rec();
+      if(k === "liqPrice"){ s.liq[t.dataset.slot].price = num(t.value.replace(",", ".")); touch(s); return; }
+      var val = NUM_KEYS[k] ? num(t.value.replace(",", ".")) : t.value;
+      if(t.dataset.e !== undefined){ var e = entryAt(s, +t.dataset.e); e[k] = k === "time" ? str(val).slice(0, 5) : val; }
+      else s[k] = val;
+      touch(s); refreshCalc(); statsSoon();
+    });
+    // Tidy a typed time ("1652" → "16:52") when leaving the field.
+    $("sm-session").addEventListener("change", function(ev){
+      var t = ev.target; if(t.dataset.k !== "time") return;
+      var s = find(curDate, curSess); if(!s) return;
+      var e = s.entries[+t.dataset.e]; if(!e) return;
+      var tidy = sbTime(t.value); if(tidy && tidy !== e.time){ e.time = tidy; t.value = tidy; touch(s); refreshCalc(); }
+    });
+    var statsTimer = null;
+    function statsSoon(){ clearTimeout(statsTimer); statsTimer = setTimeout(renderStats, 500); }
+
+    function go(date, sess){
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return;
+      curDate = date; if(sess) curSess = sess; armed = ""; renderDay(); renderDays();
     }
-    function table(title, rows, key, order){
-      var groups = {};
-      rows.filter(function(x){ return x.direction; }).forEach(function(x){
-        var ks = key(x); (Array.isArray(ks) ? ks : [ks]).forEach(function(k){ (groups[k] = groups[k] || []).push(x); });
+    $("sm-prev").addEventListener("click", function(){ go(shift(curDate, -1)); });
+    $("sm-next").addEventListener("click", function(){ go(shift(curDate, 1)); });
+    $("sm-date").addEventListener("change", function(){ go($("sm-date").value); });
+    function nextToTest(){
+      var done = log().filter(smReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : SM_SESSIONS.indexOf(a.session) - SM_SESSIONS.indexOf(b.session); });
+      if(!done.length) return { date: "2026-01-02", sess: "Asia" };
+      var last = done[done.length - 1], i = SM_SESSIONS.indexOf(last.session);
+      if(i < 2) return { date: last.date, sess: SM_SESSIONS[i + 1] };
+      var d = shift(last.date, 1); while(closed(d)) d = shift(d, 1);
+      return { date: d, sess: "Asia" };
+    }
+    $("sm-resume").addEventListener("click", function(){ var n = nextToTest(); go(n.date, n.sess); });
+
+    // ----- stats -----
+    function tradeRows(){
+      var rows = [];
+      log().forEach(function(s){
+        if(s.noSetup || (filter && s.session !== filter)) return;
+        var c = smcCalc(s);
+        s.entries.forEach(function(e, i){ if(e.result && e.result !== "Still open") rows.push({ s: s, e: e, c: c.list[i] }); });
       });
-      var ks = (order || Object.keys(groups)).filter(function(k){ return groups[k]; });
-      if(!ks.length) return "";
-      return '<div class="sb-tbl"><h4>' + escapeHtml(title) + '</h4><table class="mini-table"><thead><tr><th></th><th>Trades</th><th>Win (excl. BE)</th><th>BE</th><th>R</th></tr></thead><tbody>' +
-        ks.map(function(k){ var s = rowStats(groups[k]);
-          return "<tr><td>" + escapeHtml(k) + "</td><td>" + s.n + "</td><td>" + (s.wr === null ? "—" : Math.round(s.wr) + "%") + "</td><td>" + s.be + '</td><td class="' + (s.R > 0 ? "pos" : s.R < 0 ? "neg" : "") + '">' + (s.nR ? (s.R > 0 ? "+" : "") + s.R.toFixed(1) : "—") + "</td></tr>"; }).join("") +
-        "</tbody></table></div>";
+      return rows.sort(function(a, b){ return a.s.date < b.s.date ? -1 : a.s.date > b.s.date ? 1 : SM_SESSIONS.indexOf(a.s.session) - SM_SESSIONS.indexOf(b.s.session) || (a.c.rel || 0) - (b.c.rel || 0); });
     }
-    var fFrom = $("sb-from"), fTo = $("sb-to"), fTodo = false, bdOpen = false;
-    $("sb-stats").addEventListener("toggle", function(ev){ if(ev.target.classList && ev.target.classList.contains("sb-bd")) bdOpen = ev.target.open; }, true);
+    function summary(rows){
+      var rs = rows.map(function(r){ return r.c.r; }).filter(function(v){ return v !== null; });
+      var mf = rows.map(function(r){ return r.e.mfe; }).filter(function(v){ return v !== null; });
+      var tp = rows.filter(function(r){ return r.e.result === "TP"; }).length, sl = rows.filter(function(r){ return r.e.result === "SL"; }).length;
+      return { n: rows.length, tp: tp, sl: sl, be: rows.filter(function(r){ return r.e.result === "BE"; }).length,
+        win: tp + sl ? tp / (tp + sl) : null, avgR: rs.length ? mean(rs) : null, totR: rs.length ? sum(rs) : null, mfe: mf.length ? mean(mf) : null };
+    }
+    function table(title, rows, keyFn, order){
+      var g = {};
+      rows.forEach(function(r){ var ks = keyFn(r); (Array.isArray(ks) ? (ks.length ? ks : ["—"]) : [ks || "—"]).forEach(function(k){ (g[k] = g[k] || []).push(r); }); });
+      var keys = order.concat(["—"]).filter(function(k){ return g[k]; });
+      if(!keys.length) return "";
+      return '<div class="bt-break"><h3>' + escapeHtml(title) + '</h3><div class="mini-scroll"><table class="mini-table">' +
+        "<thead><tr><th></th><th>Trades</th><th>Win % (excl. BE)</th><th>Avg R</th><th>Total R</th><th>Avg max pips</th></tr></thead><tbody>" +
+        keys.map(function(k){
+          var s = summary(g[k]);
+          return "<tr><td>" + escapeHtml(k) + "</td><td>" + s.n + "</td><td>" + fmtPct(s.win) + "</td>" +
+            '<td class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + '</td><td class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</td><td>" + fmtN(s.mfe, 0) + "</td></tr>";
+        }).join("") + "</tbody></table></div></div>";
+    }
+    function timeBucket(rel){ return rel === null ? "" : rel < 0 ? "Before the open" : rel < 30 ? "0–30 min" : rel < 60 ? "30–60 min" : rel < 120 ? "1–2 hours" : rel <= 180 ? "2–3 hours" : "After the cut"; }
+    function renderStats(){
+      clearTimeout(statsTimer);
+      renderDays(); updateBadge();
+      $("sm-filter").innerHTML = [["", "All"], ["Asia", "Asia"], ["London", "London"], ["NY", "New York"]].map(function(x){
+        return '<button type="button" class="bt-chip' + (filter === x[0] ? " on" : "") + '" data-f="' + x[0] + '">' + x[1] + "</button>";
+      }).join("");
+      var sessions = log().filter(function(s){ return smReviewed(s) && (!filter || s.session === filter); });
+      var noSetup = sessions.filter(function(s){ return s.noSetup; });
+      var stopped = sessions.filter(function(s){ return !s.noSetup && smcCalc(s).stopped; }).length;
+      var rows = tradeRows(), s = summary(rows);
+      var broke = rows.filter(function(r){ return r.c.flags.length; }), sb = summary(broke), clean = summary(rows.filter(function(r){ return !r.c.flags.length; }));
+      $("sm-tiles").innerHTML =
+        statCard("smSess", "Sessions tested", String(sessions.length), noSetup.length + " with no setup · " + stopped + " stopped at 2 losses") +
+        statCard("smRate", "Setup rate", sessions.length ? fmtPct((sessions.length - noSetup.length) / sessions.length) : "—", "sessions with a trade") +
+        statCard("smN", "Trades", String(s.n), s.tp + " TP · " + s.sl + " SL · " + s.be + " BE") +
+        statCard("smWin", "Win rate", fmtPct(s.win), "TP / (TP + SL)") +
+        statCard("smAvg", "Avg R per trade", '<span class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + "</span>", "expectancy") +
+        statCard("smTot", "Total R", '<span class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</span>") +
+        statCard("smPerSess", "Avg R per session", sessions.length && s.totR !== null ? fmtR(s.totR / sessions.length) : "—", "no-setup sessions count as 0") +
+        statCard("smRules", "Rule breaks", String(broke.length), broke.length ? fmtR(sb.totR) + " from them · " + fmtR(clean.totR) + " without them" : "outside the window / after 2 losses") +
+        statCard("smMfe", "Avg max pips in favour", fmtN(s.mfe, 0), "held vs your TP");
+      renderChart(rows);
+      var wd = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+      var reasons = {};
+      noSetup.forEach(function(x){ var k = x.reason || "—"; reasons[k] = (reasons[k] || 0) + 1; });
+      var reasonKeys = SM_REASONS.concat(["—"]).filter(function(k){ return reasons[k]; });
+      $("sm-breakdowns").innerHTML = rows.length || noSetup.length ?
+        (filter ? "" : table("By session", rows, function(r){ return NAMES[r.s.session]; }, ["Asia", "London", "New York"])) +
+        table("Time after the open", rows, function(r){ return timeBucket(r.c.rel); }, ["Before the open", "0–30 min", "30–60 min", "1–2 hours", "2–3 hours", "After the cut"]) +
+        table("Grade", rows, function(r){ return r.e.grade; }, SB_GRADES) +
+        table("Rubric grade", rows, function(r){ return r.c.rubric ? r.c.rubric.grade : ""; }, SB_GRADES) +
+        table("With or against the bias", rows, function(r){ return r.c.trend + (r.c.tied ? " (tied)" : ""); }, ["With trend", "With trend (tied)", "Counter trend", "Counter trend (tied)", "No bias"]) +
+        table("Trading from", rows, function(r){ return r.e.sweep && r.e.poi ? "Sweep + POI" : r.e.sweep ? "Sweep only" : r.e.poi ? "POI only" : ""; }, ["Sweep + POI", "Sweep only", "POI only"]) +
+        table("Pool swept", rows, function(r){ return r.e.sweep ? SLOT_LABEL[r.e.sweep] : ""; }, ["1st above", "2nd above", "1st below", "2nd below"]) +
+        table("POI", rows, function(r){ return r.e.poi; }, SM_POIS) +
+        table("POI timeframe", rows, function(r){ return r.e.poiTf; }, SM_POI_TFS) +
+        table("SMT", rows, function(r){ return r.e.smt.length ? "SMT" : "No SMT"; }, ["SMT", "No SMT"]) +
+        table("Confirmation", rows, function(r){ return r.e.confirm; }, SM_CONFIRMS) +
+        table("Confirmation TF vs your POI rule", rows, function(r){ return r.c.ruleOk || (r.c.rule ? "No TF logged" : "No rule (no HTF POI)"); }, ["Followed", "Different", "No TF logged", "No rule (no HTF POI)"]) +
+        table("Trade number in the session", rows, function(r){ return ["1st", "2nd", "3rd"][r.c.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
+        table("Rule breaks", rows, function(r){ return r.c.flags.length ? r.c.flags.map(function(f){ return f.charAt(0).toUpperCase() + f.slice(1); }) : "No break"; }, ["No break", "Outside the window", "After the 2-loss stop"]) +
+        table("Backtest / live / missed", rows, function(r){ return r.e.taken; }, SB_TAKEN) +
+        table("Weekday", rows, function(r){ return wd[parseLocalDate(r.s.date).getDay() - 1]; }, wd) +
+        (reasonKeys.length ? '<div class="bt-break"><h3>Why no setup (sessions)</h3><table class="mini-table"><tbody>' +
+          reasonKeys.map(function(k){ return "<tr><td>" + escapeHtml(k) + "</td><td>" + reasons[k] + "</td></tr>"; }).join("") + "</tbody></table></div>" : "")
+        : '<div class="hint">Stats show up here as you test sessions. Judge nothing before about 30 trades.</div>';
+    }
+    function renderChart(rows){
+      var el = $("sm-chart");
+      var pts = [{ n: 0, r: 0 }], run = 0;
+      rows.forEach(function(r){ if(r.c.r === null) return; run += r.c.r; pts.push({ n: pts.length, r: Math.round(run * 100) / 100, row: r }); });
+      if(pts.length < 3){ el.innerHTML = ""; return; }
+      var W = el.clientWidth || 600, H = W < 500 ? 190 : 220, N = pts.length - 1;
+      var vals = pts.map(function(p){ return p.r; });
+      var lo = Math.min(0, Math.min.apply(null, vals)), hi = Math.max(0, Math.max.apply(null, vals));
+      var pad = (hi - lo) * 0.08 || 1, step = niceStep(hi - lo + pad * 2, 4);
+      var y0 = Math.floor((lo - pad) / step) * step, y1 = Math.ceil((hi + pad) / step) * step;
+      var mL = 46, mR = 12, mT = 10, mB = 34, pw = W - mL - mR, ph = H - mT - mB;
+      function x(n){ return mL + n / N * pw; }
+      function y(v){ return mT + (y1 - v) / (y1 - y0) * ph; }
+      var svg = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Running total R after each backtest trade">';
+      for(var v = y0; v <= y1 + step / 1000; v += step){
+        svg += '<line class="' + (Math.abs(v) < step / 1000 ? "axis-line" : "grid-line") + '" x1="' + mL + '" x2="' + (W - mR) + '" y1="' + y(v) + '" y2="' + y(v) + '"/>' +
+          '<text x="' + (mL - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (Math.round(v * 100) / 100) + "R</text>";
+      }
+      var xStep = Math.max(1, Math.ceil(niceStep(N, Math.max(1, Math.floor(pw / 46)))));
+      for(var n = 0; n <= N; n += xStep) svg += '<text x="' + x(n) + '" y="' + (mT + ph + 16) + '" text-anchor="middle">' + n + "</text>";
+      svg += '<text x="' + (mL + pw / 2) + '" y="' + (H - 3) + '" text-anchor="middle">Trade #</text>';
+      svg += '<path class="eq-line" d="' + pts.map(function(p, i){ return (i ? "L" : "M") + x(p.n).toFixed(1) + " " + y(p.r).toFixed(1); }).join(" ") + '"/>';
+      if(pw / N >= 14) pts.forEach(function(p){ svg += '<circle class="eq-dot" r="3.5" cx="' + x(p.n).toFixed(1) + '" cy="' + y(p.r).toFixed(1) + '"><title>' +
+        (p.row ? escapeHtml(p.row.s.date + " " + NAMES[p.row.s.session] + ": " + fmtR(p.row.c.r) + " → ") : "") + fmtR(p.r) + "</title></circle>"; });
+      el.innerHTML = svg + "</svg>" + '<div class="chart-key"><span><i></i>Running total R (' + (filter ? NAMES[filter] : "all sessions") + ")</span></div>";
+    }
+    $("sm-filter").addEventListener("click", function(ev){ var b = ev.target.closest("[data-f]"); if(!b) return; filter = b.dataset.f; renderStats(); });
+
+    // ----- days tested -----
+    function renderDays(){
+      var by = {};
+      log().forEach(function(s){ if(status(s).text !== "Not tested") (by[s.date] = by[s.date] || []).push(s); });
+      var days = Object.keys(by).sort().reverse();
+      $("sm-days").innerHTML = days.length ? days.slice(0, 40).map(function(d){
+        var tot = 0, any = false;
+        var parts = SM_SESSIONS.map(function(x){
+          var s = by[d].filter(function(y){ return y.session === x; })[0], lab = x === "NY" ? "NY" : x;
+          if(!s || !smReviewed(s)) return '<span class="ot-dm" data-d="' + d + '" data-s="' + x + '">' + lab + " ·</span>";
+          if(s.noSetup) return '<span class="ot-dm">' + lab + " –</span>";
+          var c = smcCalc(s), rs = c.list.filter(Boolean).map(function(z){ return z.r; }).filter(function(r){ return r !== null; });
+          var t = rs.length ? sum(rs) : 0; tot += t; any = true;
+          return '<span class="ot-dm ' + rCls(t) + '">' + lab + " " + fmtR(t) + (c.list.some(function(z){ return z && z.flags.length; }) ? " ⚑" : "") + "</span>";
+        }).join("");
+        return '<button type="button" class="rv-li ot-li' + (d === curDate ? " on" : "") + '" data-d="' + d + '"><span>' + dayLabel(d) + "</span>" +
+          '<span class="ot-dparts">' + parts + '</span><span class="rv-li-pl ' + (any ? rCls(tot) : "") + '">' + (any ? fmtR(tot) : "—") + "</span></button>";
+      }).join("") + (days.length > 40 ? '<div class="hint">Showing the latest 40 days.</div>' : "") :
+        '<div class="hint">No sessions tested yet. Tap <strong>Next session to test</strong> to start from 2 January 2026.</div>';
+    }
+    $("sm-days").addEventListener("click", function(ev){
+      var b = ev.target.closest("button[data-d]"); if(b){ go(b.dataset.d); view.scrollIntoView({ behavior: "smooth" }); }
+    });
+
     function updateBadge(){
-      var n = list().filter(function(x){ return sbTodo(x).length; }).length;
-      var tab = document.getElementById("tab-backtest");
-      var b = tab && tab.querySelector(".tab-count");
-      if(!tab) return;
+      var n = log().reduce(function(a, s){ return a + smTodo(s); }, 0);
+      var tab = $("tab-backtest"); if(!tab) return;
+      var b = tab.querySelector(".tab-count");
       if(n && !b){ b = document.createElement("span"); b.className = "tab-count"; tab.appendChild(b); }
-      if(b){ if(n){ b.textContent = n; b.title = n + " backtest" + (n === 1 ? "" : "s") + " not finished"; } else b.remove(); }
+      if(b){ if(n){ b.textContent = n; b.title = n + " backtest trade" + (n === 1 ? "" : "s") + " without a result"; } else b.remove(); }
     }
     btBadgeHook = updateBadge;
-    var toasted = false;
-    function toast(){
-      var todo = list().filter(function(x){ return sbTodo(x).length; });
-      var el = $("sb-toast");
-      if(!todo.length || toasted){ return; }
-      toasted = true;
-      el.innerHTML = "<span><strong>" + todo.length + " backtest" + (todo.length === 1 ? "" : "s") + " not finished</strong> — e.g. " +
-        escapeHtml(todo[0].date + " " + sbSessionOf(todo[0]) + ": " + sbTodo(todo[0]).join(", ")) + '</span><button type="button" class="ghost small" id="sb-toast-show">Show them</button><button type="button" class="ghost small" id="sb-toast-x" aria-label="Close">✕</button>';
-      el.hidden = false;
-      clearTimeout(toast.t); toast.t = setTimeout(function(){ el.hidden = true; }, 9000);
-    }
-    $("sb-toast").addEventListener("click", function(ev){
-      if(ev.target.id === "sb-toast-show"){ fTodo = true; renderLog(); $("sb-log-panel").scrollIntoView({ block: "start" }); }
-      if(ev.target.closest("button")) $("sb-toast").hidden = true;
-    });
-    [fFrom, fTo].forEach(function(e){ e.addEventListener("change", function(){ renderLog(); }); });
-    $("sb-filter").addEventListener("click", function(ev){
-      var b = ev.target.closest("button[data-f]"); if(!b) return;
-      var f = b.dataset.f, today = todayStr();
-      if(f === "todo"){ fTodo = !fTodo; }
-      else if(f === "all"){ fFrom.value = ""; fTo.value = ""; fTodo = false; }
-      else if(f === "today"){ fFrom.value = today; fTo.value = today; }
-      else if(f === "week"){ var d = new Date(today + "T00:00:00"); var dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow);
-        fFrom.value = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); fTo.value = ""; }
-      else if(f === "month"){ fFrom.value = today.slice(0, 8) + "01"; fTo.value = ""; }
-      renderLog();
-    });
-    function renderLog(){
-      updateBadge();
-      var all = list(), nTodo = all.filter(function(x){ return sbTodo(x).length; }).length;
-      Array.prototype.forEach.call($("sb-filter").querySelectorAll("button[data-f]"), function(b){
-        if(b.dataset.f === "todo"){ b.textContent = "Not finished (" + nTodo + ")"; b.classList.toggle("on", fTodo); b.setAttribute("aria-pressed", fTodo); }
-      });
-      var from = fFrom.value, to = fTo.value;
-      var rows = all.filter(function(x){ return (!from || x.date >= from) && (!to || x.date <= to) && (!fTodo || sbTodo(x).length); }).sort(function(a, b){ return a.date === b.date ? ((sbTime(a.time) || "99") < (sbTime(b.time) || "99") ? -1 : (sbTime(a.time) || "99") > (sbTime(b.time) || "99") ? 1 : a.createdAt - b.createdAt) : (a.date < b.date ? 1 : -1); });
-      var s = rowStats(rows);
-      // How far TP trades kept running (max in favour) vs the target they took.
-      var tpRows = rows.filter(function(x){ var c = sbCalc(x); return x.outcome === "TP hit" && c.mfeR !== null && c.rr !== null && !x.mfeOpen; });
-      var runTxt = tpRows.length ? '<span>TP trades: target <strong>' + (tpRows.reduce(function(a, x){ return a + sbCalc(x).rr; }, 0) / tpRows.length).toFixed(1) +
-        "R</strong>, ran to <strong>" + (tpRows.reduce(function(a, x){ return a + sbCalc(x).mfeR; }, 0) / tpRows.length).toFixed(1) + "R</strong> on average (" + tpRows.length + ")</span>" : "";
-      var beRows = rows.filter(function(x){ return x.direction && x.beAt !== null; });
-      var closeRows = beRows.filter(function(x){ var g = sbCalc(x).beGap; return g !== null && g <= 5; });
-      var sellSpread = closeRows.filter(function(x){ var g = sbCalc(x).beGap; return x.direction === "Sell" && g > 0 && g <= 3; }).length;
-      if(beRows.length) runTxt += "<span>BE close calls (within 5 pips) <strong>" + closeRows.length + " of " + beRows.length + "</strong>" +
-        (sellSpread ? " — " + sellSpread + " sell" + (sellSpread === 1 ? "" : "s") + " within a 3-pip spread" : "") + "</span>";
-      $("sb-shown").textContent = rows.length === all.length ? "" : "Showing " + rows.length + " of " + all.length;
-      $("sb-stats").innerHTML = rows.length ?
-        '<div class="sb-kpis"><span>Days <strong>' + rows.map(function(x){ return x.date; }).filter(function(k, i, a){ return a.indexOf(k) === i; }).length + "</strong></span><span>Trades <strong>" + s.n + "</strong></span><span>Win rate (excl. BE) <strong>" +
-        (s.wr === null ? "—" : Math.round(s.wr) + "%") + "</strong></span><span>Total R <strong>" + (s.nR ? (s.R > 0 ? "+" : "") + s.R.toFixed(1) : "—") + "</strong></span>" + runTxt + "</div>" +
-        '<details class="sb-more sb-bd"' + (bdOpen ? " open" : "") + '><summary>Breakdown tables</summary><div class="sb-tbls">' +
-        table("With or counter trend", rows, function(x){ return sbCalc(x).trend; }, ["With trend", "Counter trend", "No bias"]) +
-        table("Bias", rows, function(x){ var b = sbBias(sbBiasAt(x)); return !b.call ? "No bias" : b.mixed ? "Mixed (tie, HTF decided)" : "Clear"; }, ["Clear", "Mixed (tie, HTF decided)", "No bias"]) +
-        table("Session (from entry time)", rows, function(x){ return sbSessionOf(x); }, SESSIONS) +
-        table("Liquidity swept", rows, function(x){ return x.sweepSlot ? sbSlotName(x.sweepSlot) : "Not marked"; }, ["1st above", "2nd above", "1st below", "2nd below", "Not marked"]) +
-        table("TP target", rows, function(x){ return x.tpSlot ? sbSlotName(x.tpSlot) : "Not marked"; }, ["1st above", "2nd above", "1st below", "2nd below", "Other", "Not marked"]) +
-        table("Confluence", rows, function(x){ return x.confluences.length ? x.confluences : "None"; }, SB_CONFLUENCES.concat(["None"])) +
-        table("SMT", rows, function(x){ return x.confluences.indexOf("SMT") !== -1 ? "With SMT" : "No SMT"; }, ["With SMT", "No SMT"]) +
-        table("Confirmation", rows, function(x){ return x.confirms.length ? x.confirms : "None"; }, SB_CONFIRMS.concat(["None"])) +
-        table("LTF obstacles", rows, function(x){ return !x.obstacles.length ? "Not checked" : x.obstacles.indexOf("None") !== -1 ? "Clear" : "Something in the way"; }, ["Clear", "Something in the way", "Not checked"]) +
-        table("Grade", rows, function(x){ return x.grade || "No grade"; }, SB_GRADES.concat(["No grade"])) +
-        "</div></details>" : '<div class="hint">' + (all.length ? "Nothing matches this filter." : "Nothing logged yet.") + "</div>";
-      // One card per day; entries listed inside it in time order.
-      var groups = [], byKey = {};
-      rows.forEach(function(x){ var k = x.date; if(!byKey[k]){ byKey[k] = []; groups.push(byKey[k]); } byKey[k].push(x); });
-      $("sb-log").innerHTML = groups.map(function(g){
-        var x0 = g[0], c0 = sbCalc(x0), trades = g.filter(function(x){ return x.direction; });
-        var biasTxt = sbBiasRows(x0).map(function(row, r){
-          return (row.time ? row.time + " " : (r ? "update " : "")) + SB_TFS.map(function(t){ return t + " " + (row.bias[t] || "—"); }).join(" · ") +
-            (sbBiasCall(row.bias) ? " → " + sbBiasCall(row.bias) : ""); }).join("\n");
-        var poolTxt = SB_SLOTS.map(function(sl){ var v = x0.liq[sl[0]]; if(!v.pools.length && v.price === null) return "";
-            return sl[1] + ": " + (sbSlotText(v) || "—") + (v.price !== null ? " @ " + v.price : "") + (v.formed ? " (" + v.formed.slice(5) + ")" : ""); }).filter(Boolean).join(" · ") ||
-          Object.keys(x0.pools).map(function(p){ return (x0.pools[p] === "above" ? "↑" : "↓") + p; }).join(" ");
-        var entries = g.map(function(x, n){
-          var c = sbCalc(x);
-          var head = x.direction ? (trades.length > 1 ? "<span class=\"sb-n\">" + (trades.indexOf(x) + 1) + ".</span> " : "") + '<span class="bts-pill">' + escapeHtml(sbSessionOf(x)) + "</span> " +
-            (x.taken !== "Backtest" ? '<span class="bts-pill">' + escapeHtml(x.taken) + "</span> " : "") + '<strong class="' + (x.direction === "Buy" ? "pos" : "neg") + '">' + x.direction + "</strong> " + escapeHtml(c.trend) +
-            (x.entry !== null ? " · " + x.entry + (x.time ? " @ " + escapeHtml(x.time) : "") : "") + (c.rr ? " · 1:" + c.rr.toFixed(2) : "") +
-            (x.outcome ? ' <span class="sb-out ' + sbOutCls(x.outcome) + '">' + escapeHtml(x.outcome) + "</span>" : "") + (x.mfe !== null ? " · +" + x.mfe + "p max" : "") +
-            (c.beGap !== null && c.beGap <= 5 ? ' · <span class="sb-close">BE close call ' + (c.beGap <= 0 ? "(touched)" : c.beGap.toFixed(1) + "p") + "</span>" : "") : ('<span class="bts-pill">' + escapeHtml(sbSessionOf(x)) + "</span> " + (x.time ? escapeHtml(x.time) + " " : "") + '<span class="sb-out o-open">No trade</span>' +
-              (x.notes ? " — " + escapeHtml(x.notes) : ""));
-          var tags = [].concat(x.confluences, x.smt.length ? ["SMT: " + x.smt.join(", ") + (x.smtTf ? " " + x.smtTf : "")] : [], x.confirms, x.grade ? ["Grade " + x.grade] : []);
-          return '<div class="sb-entry ' + sbOutCls(x.outcome) + '" data-id="' + escapeHtml(x.id) + '"><div class="sb-entry-top"><div class="sb-line">' + head + '</div><span class="bts-acts">' + (x.direction && x.taken === "Taken live" ? '<button type="button" class="ghost small sb-copy" data-act="copy">' + (x.copiedAt ? "Copied ✓ again" : "Copy to Trade Log") + "</button>" : "") +
-            '<button type="button" class="ghost small" data-act="edit">Edit</button><button type="button" class="ghost small" data-act="del">Delete</button></span></div>' +
-            (sbTodo(x).length ? '<div class="sb-todo">To finish: ' + escapeHtml(sbTodo(x).join(", ")) + "</div>" : "") +
-            (tags.length ? '<div class="sb-tags">' + tags.map(function(t){ return "<span>" + escapeHtml(t) + "</span>"; }).join("") + "</div>" : "") +
-            (x.direction ? '<div class="sb-small">SL ' + (x.sl === null ? "—" : x.sl) + (x.slReason ? " (" + escapeHtml(x.slReason) + ")" : "") + " · TP " + (x.tp === null ? "—" : x.tp) + (x.tpSlot ? " (" + escapeHtml(sbSlotName(x.tpSlot) + (sbSlotText(x.liq[x.tpSlot]) ? ": " + sbSlotText(x.liq[x.tpSlot]) : "")) + ")" : x.tpTarget ? " (" + escapeHtml(x.tpTarget) + ")" : "") +
-              (x.mae !== null ? " · max against " + x.mae + "p" : "") + (x.beAt !== null ? " · BE at +" + x.beAt + "p" + (c.bePrice !== null ? " (" + c.bePrice.toFixed(2) + ")" : "") : "") +
-              (c.beGap !== null ? " · came back to " + x.beClose + " = " + (c.beGap <= 0 ? "touched BE" : c.beGap.toFixed(1) + "p from BE") : "") + (x.exitTime ? " · out " + escapeHtml(x.exitTime) : "") +
-              (x.sweepSlot ? " · swept " + escapeHtml(sbSlotName(x.sweepSlot) + (sbSlotText(x.liq[x.sweepSlot]) ? ": " + sbSlotText(x.liq[x.sweepSlot]) : "")) : x.sweep ? " · swept " + escapeHtml(x.sweep) : "") + (x.fvgTfs.length ? " · FVG " + escapeHtml(x.fvgTfs.join("/")) : "") + (x.obstacles.length ? " · LTF: " + escapeHtml(x.obstacles.join(", ")) : "") + "</div>" : "") +
-            (x.plan ? '<div class="bts-text"><b>Plan:</b> ' + escapeHtml(x.plan) + "</div>" : "") +
-            (x.direction && x.notes ? '<div class="bts-text"><b>Notes:</b> ' + escapeHtml(x.notes) + "</div>" : "") + "</div>";
-        }).join("");
-        var sR = rowStats(g);
-        return '<article class="bts-item"><div class="bts-meta"><strong>' + escapeHtml(x0.date) + "</strong>" +
-          (sbBiasCall(x0.bias) ? '<span class="bts-pill">Bias ' + sbBiasCall(x0.bias) + (sbBias(x0.bias).mixed ? " (mixed)" : "") +
-            (x0.biasUpdates.length && sbBiasCall(sbBiasRows(x0).slice(-1)[0].bias) !== sbBiasCall(x0.bias) ? " → " + (sbBiasCall(sbBiasRows(x0).slice(-1)[0].bias) || "none") : "") + "</span>" : "") +
 
-          (trades.length > 1 ? '<span class="bts-pill">' + trades.length + " entries" + (sR.nR ? " · " + (sR.R > 0 ? "+" : "") + sR.R.toFixed(1) + "R" : "") + "</span>" : "") + "</div>" +
-          entries +
-          '<details class="sb-more"><summary>Story, bias and pools</summary><div class="sb-small sb-pre">' + escapeHtml(biasTxt) + (poolTxt ? "<br>Pools: " + escapeHtml(poolTxt) : "") +
-          (x0.poolsNote ? "<br>" + escapeHtml(x0.poolsNote) : "") + "</div>" +
-          (x0.story ? '<div class="bts-text">' + escapeHtml(x0.story) + "</div>" : "") + "</details></article>";
-      }).join("");
-    }
-    $("sb-log").addEventListener("click", function(ev){
-      var btn = ev.target.closest("button[data-act]"); if(!btn) return;
-      var id = btn.closest("[data-id]").dataset.id;
-      var x = list().filter(function(y){ return y.id === id; })[0]; if(!x) return;
-      if(btn.dataset.act === "copy"){
-        settings.btSessions = list().map(function(y){ return y.id === id ? normalizeSB(Object.assign({}, y, { copiedAt: Date.now() })) : y; });
-        saveSettings(); renderLog();
-        openTradeFromBacktest(x);
-        return;
-      }
-      if(btn.dataset.act === "edit"){
-        loadEntry(x);
-        $("sb-save").textContent = "Save changes"; $("sb-cancel").hidden = false;
-        form.scrollIntoView({ block: "start" }); return;
-      }
-      if(btn.dataset.armed !== "1"){ btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; return; }
-      settings.btSessions = list().filter(function(y){ return y.id !== id; });
-      saveSettings(); renderLog();
+    // ----- CSV (one row per trade, plus no-setup sessions) -----
+    $("sm-csv").addEventListener("click", function(){
+      var head = ["Date", "Day", "Session", "Bias 1D", "Bias 4H", "Bias 1H", "Bias 15M", "Bias call", "Tied", "1st above", "2nd above", "1st below", "2nd below", "HTF FVGs", "Plan", "News",
+        "Result", "No-setup reason", "Trade #", "Time", "Min after open", "This was", "Direction", "With/against bias", "Swept", "POI", "POI TF", "SMT", "SMT TF", "Confirmation", "Confirmation TF", "POI rule",
+        "Grade", "Rubric", "Entry", "SL", "TP", "TP at", "Exit", "Planned R", "R", "Max pips for", "Max pips against", "Rule breaks", "Trade note", "Story"];
+      var out = [head];
+      function slot(s, k){ var sl = s.liq[k]; return sbSlotText(sl) + (sl.price !== null ? " @ " + sl.price : ""); }
+      log().filter(smReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : SM_SESSIONS.indexOf(a.session) - SM_SESSIONS.indexOf(b.session); }).forEach(function(s){
+        var c = smcCalc(s), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
+        var base = [s.date, day, NAMES[s.session], s.bias["1D"], s.bias["4H"], s.bias["1H"], s.bias["15M"], c.call.call, c.call.mixed ? "yes" : "", slot(s, "a1"), slot(s, "a2"), slot(s, "b1"), slot(s, "b2"), s.fvgs, s.plan, s.news];
+        if(s.noSetup){ out.push(base.concat(["No setup", s.reason], new Array(27).fill(""), [s.story])); return; }
+        s.entries.forEach(function(e, i){
+          if(!e.result) return;
+          var x = c.list[i];
+          out.push(base.concat([e.result, "", x.n + 1, e.time, x.rel, e.taken, e.dir, x.trend + (x.tied ? " (tied)" : ""), e.sweep ? SLOT_LABEL[e.sweep] : "", e.poi, e.poiTf, e.smt.join(" "), e.smtTf,
+            e.confirm, e.confirmTf, x.ruleOk, e.grade, x.rubric ? x.rubric.grade : "", e.price, e.sl, e.tp, e.tpAt, e.exit, x.plannedR, x.r, e.mfe, e.mae, x.flags.join("; "), e.note, i === 0 ? s.story : ""]));
+        });
+      });
+      var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
+      var url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      var a = document.createElement("a"); a.href = url; a.download = "smc-backtest-" + todayStr() + ".csv";
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
     });
-    var prev = renderers.backtest;
+
+    var prevRender = renderers.backtest;
     renderers.backtest = function(){
-      if(prev) prev();
-      if(!st){ st = blank(contextFor(todayStr())); writeInputs(); }
-      render(); renderLog(); toast(); showDraft();
+      if(prevRender) prevRender();
+      if(!curDate){ var n = nextToTest(); curDate = n.date > todayStr() ? todayStr() : n.date; curSess = n.sess; }
+      renderDay(); renderStats();
     };
   })();
 
@@ -3438,6 +3136,37 @@
     fillFormFromTrade(t);
     pendingTime = t.time;
     elFormTitle.textContent = "Log Trade — from backtest " + x.date + (x.time ? " " + x.time : "");
+    showView("new");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // A 'Taken live' trade from the SMC session backtest → the Log Trade form,
+  // with confirmation lines the rubric reads (With trend, Swept:, SMT:, HTF FVG:).
+  function tradeFromSmc(s, e){
+    var map = { "Bull": "Bullish", "Bear": "Bearish", "Weak bull": "Weak bull", "Weak bear": "Weak bear" };
+    var c = smcCalc(s), x = c.list[s.entries.indexOf(e)] || {};
+    var labels = { a1: "1st above", a2: "2nd above", b1: "1st below", b2: "2nd below" };
+    var slot = function(k){ return labels[k] + (sbSlotText(s.liq[k]) ? " (" + sbSlotText(s.liq[k]) + ")" : ""); };
+    var conf = [
+      (x.trend || "") + (x.tied && x.trend !== "No bias" ? " (tied bias)" : ""),
+      e.sweep ? "Swept: " + slot(e.sweep) : "",
+      e.poi ? (e.poi === "FVG" || e.poi === "iFVG") && ["15M", "1H", "4H", "1D"].indexOf(e.poiTf) !== -1 ? "HTF FVG: " + e.poiTf + " " + e.poi : "POI: " + (e.poiTf ? e.poiTf + " " : "") + e.poi : "",
+      e.smt.length ? "SMT: " + e.smt.join(", ") + (e.smtTf ? " (" + e.smtTf + ")" : "") : "",
+      e.confirm ? "Confirmation: " + (e.confirmTf ? e.confirmTf + " " : "") + e.confirm : "",
+      e.tp !== null ? "TP " + e.tp + (e.tpAt ? " — " + e.tpAt : "") : ""
+    ].filter(Boolean).join("\n");
+    var pair = (settings.pairs || []).map(function(p){ return p.pair; }).filter(function(p){ return /XAU/i.test(p); })[0] || "XAUUSD";
+    return normalizeTrade({ date: s.date, time: sbTime(e.time), session: sessionForEntry(s.date, sbTime(e.time)) || (s.session === "NY" ? "New York" : s.session), pair: pair, direction: e.dir, source: "Own Trade",
+      account: validActive() || (settings.accounts && settings.accounts[0] ? settings.accounts[0].id : ""),
+      bias: { daily: map[s.bias["1D"]] || "", h4: map[s.bias["4H"]] || "", h1: map[s.bias["1H"]] || "", m15: map[s.bias["15M"]] || "" }, confirmation: conf,
+      entry: e.price, stopLoss: e.sl, closes: [], lesson: e.note || "", grade: e.grade, rr: x.plannedR || null });
+  }
+  function openTradeFromSmc(s, e){
+    var t = tradeFromSmc(s, e);
+    resetForm();
+    fillFormFromTrade(t);
+    pendingTime = t.time;
+    elFormTitle.textContent = "Log Trade — from backtest " + s.date + (e.time ? " " + e.time : "");
     showView("new");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
