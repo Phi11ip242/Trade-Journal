@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chunk: [0, 1, 2, 3, 4, 5]
+        chunk: [0, 1]
     steps:
       - uses: actions/checkout@v4
       - name: Re-fetch missing gold days, chunk ${{ matrix.chunk }} (Dukascopy, bid, GMT)
@@ -23,10 +23,10 @@ jobs:
           import urllib.request, lzma, struct, datetime as dt, csv, time, sys, os
           from concurrent.futures import ThreadPoolExecutor
           sym = os.environ["SYM"]
-          ch = int(os.environ["CHUNK"]); tag = "fill" + str(ch)
+          ch = int(os.environ["CHUNK"]); tag = "refill" + str(ch)
           # re-fetch only the weekdays that failed in the first download
           alld = [dt.date.fromisoformat(x.strip()) for x in open("data/missing_days.txt") if x.strip()]
-          days = alld[ch::6]
+          days = alld[ch::2]
           def get(d):
               url = f"https://datafeed.dukascopy.com/datafeed/{sym}/{d.year}/{d.month-1:02d}/{d.day:02d}/BID_candles_min_1.bi5"
               err = None
@@ -58,8 +58,8 @@ jobs:
         env:
           CHUNK: ${{ matrix.chunk }}
         run: |
-          f=xauusd_fill${CHUNK}_m1_gmt.csv
+          f=xauusd_refill${CHUNK}_m1_gmt.csv
           mkdir -p data && gzip -c "$f" > "data/$f.gz"
           git config user.name "data-bot" && git config user.email "data-bot@users.noreply.github.com"
-          git add "data/$f.gz" && git commit -m "XAUUSD gap fill ${CHUNK} [skip ci]"
+          git add "data/$f.gz" && git commit -m "XAUUSD refill ${CHUNK} [skip ci]"
           for i in 1 2 3 4 5; do git pull --rebase -q && git push && break; sleep 5; done
