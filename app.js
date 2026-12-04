@@ -5075,7 +5075,13 @@
   var OT_TF = ["1M", "2M", "5M", "15M"];
   var OT_SLAT = ["Other side of range", "Midline", "Three-bar candle 2", "Structure", "Fixed"];
   var OT_TARGET = ["Midline", "Range high/low", "Next structure", "Fixed 2R", "Trailed"];
-  var OT_RESULT = ["TP", "SL", "BE", "Closed early"];
+  var OT_RESULT = ["TP", "SL", "BE", "Trailed SL hit", "Closed early"];
+  // How price behaved inside the 15-min box, whether the first break held,
+  // what made you click, and every SL move after entry (with why).
+  var OT_INRANGE = ["Drifting up (HH/HL)", "Drifting down (LH/LL)", "Two-sided chop", "One big candle"];
+  var OT_HELD = ["Held", "Failed (back inside)"];
+  var OT_TRIGGERS = ["Big-body candle close", "Close back inside", "Wick rejection", "Retest hold", "Three-bar", "CHoCH", "iFVG", "Engulfing"];
+  var OT_STEP_REASONS = ["+1R", "Midline crossed", "Structure / new swing", "Big candle against", "News coming", "Session ending", "Other"];
   var OT_SILVER = ["Broke same way", "Lagged", "Not checked"];
   var OT_DAYTYPE = ["Trend", "Range / chop", "V reversal"];
   var OT_GRADES = ["A+", "A", "B"];
@@ -5117,12 +5123,22 @@
     return { id: str(e.id) || makeId(), dir: otPick(DIRECTIONS, e.dir), setup: otPick(OT_SETUPS, e.setup), tf: otPick(OT_TF, e.tf),
       time: str(e.time).slice(0, 5), price: num(e.price), sl: num(e.sl), tp: num(e.tp),
       slAt: otPick(OT_SLAT, e.slAt), target: otPick(OT_TARGET, e.target), result: otPick(OT_RESULT, e.result), exit: num(e.exit),
-      maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), grade: otPick(OT_GRADES, e.grade) };
+      maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), grade: otPick(OT_GRADES, e.grade), trigger: otPick(OT_TRIGGERS, e.trigger),
+      steps: Array.isArray(e.steps) ? e.steps.slice(0, 20).map(normalizeOrbStep) : [] };
+  }
+  // One SL move after entry: when, where to, why.
+  function normalizeOrbStep(x){
+    x = x && typeof x === "object" ? x : {};
+    return { id: str(x.id) || makeId(), time: str(x.time).slice(0, 5), sl: num(x.sl), reason: otPick(OT_STEP_REASONS, x.reason) };
+  }
+  function orbStepsText(e){
+    return (e.steps || []).map(function(st){ return (st.time ? st.time + " " : "") + "SL to " + (st.sl === null ? "?" : st.sl) + (st.reason ? " (" + st.reason + ")" : ""); }).join("; ");
   }
   function normalizeOrbSession(s){
     s = s && typeof s === "object" ? s : {};
     return { id: str(s.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : "", session: otPick(OT_SESSIONS, s.session),
       high: num(s.high), low: num(s.low), trend: otPick(OT_TREND, s.trend), firstBreak: otPick(OT_BREAK, s.firstBreak), news: otPick(OT_NEWS, s.news),
+      inRange: otPick(OT_INRANGE, s.inRange), held: otPick(OT_HELD, s.held), breakTime: str(s.breakTime).slice(0, 5), failTime: str(s.failTime).slice(0, 5),
       noSetup: s.noSetup === true, reason: otPick(OT_REASONS, s.reason),
       entries: Array.isArray(s.entries) ? s.entries.map(normalizeOrbEntry) : [],
       silver: otPick(OT_SILVER, s.silver), dayType: otPick(OT_DAYTYPE, s.dayType), notes: str(s.notes), updatedAt: num(s.updatedAt) || 0 };
@@ -5157,7 +5173,7 @@
     pip = pip || FALLBACK_PIP_SIZE;
     var box = s.high !== null && s.low !== null && s.high > s.low;
     var mid = box ? (s.high + s.low) / 2 : null, rangePips = box ? (s.high - s.low) / pip : null;
-    var out = { mid: mid, rangePips: rangePips, size: otSizeOf(rangePips), risk: null, plannedR: null, r: null, vsMid: "", withTrend: "", withBreak: "", warn: "" };
+    var out = { mid: mid, rangePips: rangePips, size: otSizeOf(rangePips), risk: null, plannedR: null, r: null, vsMid: "", withTrend: "", withBreak: "", warn: "", lastSl: null, moves: 0 };
     if(!e) return out;
     var sign = e.dir === "Sell" ? -1 : 1;
     if(e.price !== null && e.sl !== null && e.price !== e.sl) out.risk = Math.abs(e.price - e.sl);
@@ -5166,16 +5182,22 @@
     else if(e.result === "SL") out.r = -1;
     else if(e.result === "BE") out.r = 0;
     else if(e.result === "Closed early" && out.risk && e.exit !== null) out.r = Math.round((e.exit - e.price) * sign / out.risk * 100) / 100;
+    var moved = (e.steps || []).filter(function(st){ return st.sl !== null; });
+    out.moves = moved.length;
+    if(moved.length) out.lastSl = moved[moved.length - 1].sl;
+    // Trailed SL hit: the result is wherever the last moved SL was.
+    if(e.result === "Trailed SL hit" && out.risk && out.lastSl !== null) out.r = Math.round((out.lastSl - e.price) * sign / out.risk * 100) / 100;
     if(mid !== null && e.price !== null) out.vsMid = e.price >= mid ? "Above" : "Below";
     if(s.trend && e.dir) out.withTrend = s.trend === "Range" ? "Range" : (s.trend === "Up") === (e.dir === "Buy") ? "With" : "Against";
     if(s.firstBreak && e.dir) out.withBreak = s.firstBreak === "None" ? "No break" : (s.firstBreak === "High") === (e.dir === "Buy") ? "With the break" : "Against the break";
     if(e.dir && e.price !== null){
       if(e.sl !== null && (e.sl - e.price) * sign > 0) out.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
       else if(e.tp !== null && (e.tp - e.price) * sign < 0) out.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
+      else if(e.result === "Trailed SL hit" && out.lastSl === null) out.warn = "Add the SL move(s) below so the trailed result can be worked out";
     }
     return out;
   }
-  function otEntryUsed(e){ return !!(e.dir || e.setup || e.tf || e.time || e.price !== null || e.sl !== null || e.tp !== null || e.slAt || e.target || e.result || e.exit !== null || e.maxFor !== null || e.maxAgainst !== null || e.grade); }
+  function otEntryUsed(e){ return !!(e.dir || e.setup || e.trigger || e.tf || e.time || e.price !== null || e.sl !== null || e.tp !== null || e.slAt || e.target || e.result || e.exit !== null || e.maxFor !== null || e.maxAgainst !== null || e.grade || (e.steps && e.steps.length)); }
   function otReviewed(s){ return s.noSetup || s.entries.some(function(e){ return e.result; }); }
 
   (function(){
@@ -5206,11 +5228,11 @@
     function fmtR(v){ return v === null || v === undefined ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
     function rCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
     function numVal(v){ return v === null ? "" : String(v); }
-    function chips(g, items, sel, e, cls){
+    function chips(g, items, sel, e, cls, extra){
       return items.map(function(it){
         var on = sel === it;
         return '<button type="button" class="bt-chip' + (on ? " on" : "") + (cls ? " " + cls(it) : "") + '" aria-pressed="' + on + '" data-g="' + g + '"' +
-          (e === undefined ? "" : ' data-e="' + e + '"') + ' data-v="' + escapeHtml(it) + '">' + escapeHtml(it) + "</button>";
+          (e === undefined ? "" : ' data-e="' + e + '"') + (extra ? " " + extra : "") + ' data-v="' + escapeHtml(it) + '">' + escapeHtml(it) + "</button>";
       }).join("");
     }
     function inp(k, val, ph, e, mode){
@@ -5243,7 +5265,12 @@
         "</div>" +
         '<div class="ot-step">2 · Context before the trade</div>' +
         '<div class="ot-row"><span class="label">Trend before open</span><div class="bt-chips">' + chips("trend", OT_TREND, s.trend) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Inside the range <span class="hint">— how price moved in the 15 min</span></span><div class="bt-chips">' + chips("inRange", OT_INRANGE, s.inRange) + "</div></div>" +
         '<div class="ot-row"><span class="label">First break</span><div class="bt-chips">' + chips("firstBreak", OT_BREAK, s.firstBreak) + "</div></div>" +
+        (s.firstBreak === "High" || s.firstBreak === "Low" ?
+          '<div class="ot-row"><span class="label">Did the first break hold? <span class="hint">— failed = a candle closed back inside the range</span></span><div class="bt-chips">' + chips("held", OT_HELD, s.held) + "</div></div>" +
+          '<div class="ot-prices"><label>Break time ' + inp("breakTime", s.breakTime, "candle close", undefined, "numeric") + "</label>" +
+          (s.held === "Failed (back inside)" ? "<label>Back inside at " + inp("failTime", s.failTime, "candle close", undefined, "numeric") + "</label>" : "") + "</div>" : "") +
         '<div class="ot-row"><span class="label">News</span><div class="bt-chips">' + chips("news", OT_NEWS, s.news) + "</div></div>" +
         '<div class="ot-step">3 · What happened</div>' +
         '<div class="ot-row"><div class="bt-chips">' +
@@ -5284,6 +5311,7 @@
           (i > 0 || s.entries.length > 1 ? '<button type="button" class="ghost small danger" data-act="del" data-e="' + i + '">' + (armed === "del|" + s.session + "|" + i ? "Tap again to remove" : "Remove") + "</button>" : "") + "</div>" +
         '<div class="ot-row"><span class="label">Grade <span class="hint">— before you press play</span></span><div class="bt-chips">' + chips("grade", OT_GRADES, e.grade, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Setup</span><div class="bt-chips">' + chips("setup", OT_SETUPS, e.setup, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Entry trigger <span class="hint">— what made you click</span></span><div class="bt-chips">' + chips("trigger", OT_TRIGGERS, e.trigger, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Direction · entry TF</span><div class="bt-chips">' + chips("dir", DIRECTIONS, e.dir, i, function(it){ return it === "Buy" ? "ot-buy" : "ot-sell"; }) +
           '<span class="ot-sep"></span>' + chips("tf", OT_TF, e.tf, i) + "</div></div>" +
         '<div class="ot-prices">' +
@@ -5294,6 +5322,7 @@
         "</div>" +
         '<div class="ot-row"><span class="label">SL placed at</span><div class="bt-chips">' + chips("slAt", OT_SLAT, e.slAt, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Target</span><div class="bt-chips">' + chips("target", OT_TARGET, e.target, i) + "</div></div>" +
+        stepsBlock(e, i) +
         '<div class="ot-row"><span class="label">Result</span><div class="bt-chips">' + chips("result", OT_RESULT, e.result, i, resultCls) + "</div></div>" +
         (e.result === "Closed early" ? '<div class="ot-prices"><label>Exit price ' + inp("exit", numVal(e.exit), "", i) + "</label></div>" : "") +
         '<div class="ot-prices">' +
@@ -5302,6 +5331,19 @@
         "</div>" +
         '<div class="ot-calc" data-calc="e' + i + '">' + entryCalcText(s, e) + "</div>" +
         "</div>";
+    }
+
+    function stepsBlock(e, i){
+      return '<div class="sm-mgmt"><span class="label sm-lbl">Management — every SL move (BE or trail), with time and why</span>' +
+        e.steps.map(function(st, j){
+          var ex = 'data-st="' + j + '"';
+          return '<div class="sm-step" data-st="' + j + '">' +
+            '<div class="sm-step-top"><input type="text" class="sm-step-time" inputmode="numeric" data-sk="time" data-e="' + i + '" ' + ex + ' value="' + escapeHtml(st.time) + '" placeholder="time">' +
+            '<label>New SL <input type="text" inputmode="decimal" data-sk="sl" data-e="' + i + '" ' + ex + ' value="' + escapeHtml(numVal(st.sl)) + '"></label>' +
+            '<button type="button" class="ghost small danger" data-act="delstep" data-e="' + i + '" ' + ex + ' aria-label="Remove this SL move">✕</button></div>' +
+            '<div class="ot-row"><span class="label">Why</span><div class="bt-chips">' + chips("stepReason", OT_STEP_REASONS, st.reason, i, null, ex) + "</div></div></div>";
+        }).join("") +
+        '<div class="form-actions"><button type="button" class="ghost small" data-act="addstep" data-e="' + i + '">+ SL move</button></div></div>';
     }
 
     function renderDay(){
@@ -5328,8 +5370,8 @@
       while(s.entries.length <= i) s.entries.push(normalizeOrbEntry({}));
       return s.entries[i];
     }
-    var SESSION_CHIPS = { trend: OT_TREND, firstBreak: OT_BREAK, news: OT_NEWS, reason: OT_REASONS, silver: OT_SILVER, dayType: OT_DAYTYPE };
-    var ENTRY_CHIPS = { grade: OT_GRADES, setup: OT_SETUPS, dir: DIRECTIONS, tf: OT_TF, slAt: OT_SLAT, target: OT_TARGET, result: OT_RESULT };
+    var SESSION_CHIPS = { trend: OT_TREND, firstBreak: OT_BREAK, news: OT_NEWS, reason: OT_REASONS, silver: OT_SILVER, dayType: OT_DAYTYPE, inRange: OT_INRANGE, held: OT_HELD };
+    var ENTRY_CHIPS = { grade: OT_GRADES, setup: OT_SETUPS, trigger: OT_TRIGGERS, dir: DIRECTIONS, tf: OT_TF, slAt: OT_SLAT, target: OT_TARGET, result: OT_RESULT };
     var NUM_KEYS = { high: 1, low: 1, price: 1, sl: 1, tp: 1, exit: 1, maxFor: 1, maxAgainst: 1 };
 
     $("ot-sessions").addEventListener("click", function(ev){
@@ -5341,8 +5383,13 @@
         var s = rec(sess), v = btn.dataset.v;
         if(btn.dataset.e !== undefined){
           var e = entryAt(s, +btn.dataset.e);
-          if(ENTRY_CHIPS[g]) e[g] = e[g] === v ? "" : v;
-        } else if(SESSION_CHIPS[g]) s[g] = s[g] === v ? "" : v;
+          if(g === "stepReason"){ var st = e.steps[+btn.dataset.st]; if(st) st.reason = st.reason === v ? "" : v; }
+          else if(ENTRY_CHIPS[g]) e[g] = e[g] === v ? "" : v;
+        } else if(SESSION_CHIPS[g]){
+          s[g] = s[g] === v ? "" : v;
+          if(g === "firstBreak" && s.firstBreak !== "High" && s.firstBreak !== "Low"){ s.held = ""; s.breakTime = ""; s.failTime = ""; }
+          if(g === "held" && s.held !== "Failed (back inside)") s.failTime = "";
+        }
         touch(s); refreshCard(sess); renderStats(); return;
       }
       if(act === "nosetup" || act === "trade"){
@@ -5350,6 +5397,12 @@
       }
       if(act === "add"){
         var s3 = rec(sess); entryAt(s3, Math.max(1, s3.entries.length)); touch(s3); refreshCard(sess); return;
+      }
+      if(act === "addstep" || act === "delstep"){
+        var s5 = rec(sess), e5 = entryAt(s5, +btn.dataset.e);
+        if(act === "addstep") e5.steps.push(normalizeOrbStep({}));
+        else e5.steps.splice(+btn.dataset.st, 1);
+        touch(s5); refreshCard(sess); renderStats(); return;
       }
       if(act === "del"){
         var key = "del|" + sess + "|" + btn.dataset.e;
@@ -5363,21 +5416,31 @@
       }
     });
     $("ot-sessions").addEventListener("input", function(ev){
-      var t = ev.target, k = t.dataset.k; if(!k) return;
+      var t = ev.target;
+      if(t.dataset.sk){
+        var sc = rec(t.closest(".ot-card").dataset.s), st = entryAt(sc, +t.dataset.e).steps[+t.dataset.st]; if(!st) return;
+        if(t.dataset.sk === "sl") st.sl = num(t.value.replace(",", ".")); else st.time = str(t.value).slice(0, 5);
+        touch(sc); refreshCalc(sc.session); statsSoon(); return;
+      }
+      var k = t.dataset.k; if(!k) return;
       var card = t.closest(".ot-card"), sess = card.dataset.s, s = rec(sess);
       var val = NUM_KEYS[k] ? num(t.value.replace(",", ".")) : t.value;
       if(t.dataset.e !== undefined){
         var e = entryAt(s, +t.dataset.e);
         e[k] = k === "time" ? str(val).slice(0, 5) : val;
-      } else s[k] = val;
+      } else s[k] = k === "breakTime" || k === "failTime" ? str(val).slice(0, 5) : val;
       touch(s); refreshCalc(sess); statsSoon();
     });
     // Tidy a typed time ("1652" → "16:52") when leaving the field.
     $("ot-sessions").addEventListener("change", function(ev){
-      var t = ev.target; if(t.dataset.k !== "time") return;
+      var t = ev.target, k = t.dataset.k, sk = t.dataset.sk;
+      if(k !== "time" && k !== "breakTime" && k !== "failTime" && sk !== "time") return;
       var s = find(curDate, t.closest(".ot-card").dataset.s); if(!s) return;
-      var e = s.entries[+t.dataset.e]; if(!e) return;
-      var tidy = otTime(t.value); if(tidy && tidy !== e.time){ e.time = tidy; t.value = tidy; touch(s); }
+      var obj = k === "breakTime" || k === "failTime" ? s : s.entries[+t.dataset.e];
+      if(obj && sk === "time") obj = obj.steps[+t.dataset.st];
+      if(!obj) return;
+      var key = sk === "time" ? "time" : k;
+      var tidy = otTime(t.value); if(tidy && tidy !== obj[key]){ obj[key] = tidy; t.value = tidy; touch(s); }
     });
     var statsTimer = null;
     function statsSoon(){ clearTimeout(statsTimer); statsTimer = setTimeout(renderStats, 500); }
@@ -5418,8 +5481,9 @@
       var rs = rows.map(function(r){ return r.c.r; }).filter(function(v){ return v !== null; });
       var mf = rows.map(function(r){ return r.e.maxFor; }).filter(function(v){ return v !== null; });
       var tp = rows.filter(function(r){ return r.e.result === "TP"; }).length;
+      var won = rows.filter(function(r){ return r.c.r !== null && r.c.r > 0; }).length;   // TP, trailed or closed in profit
       return { n: rows.length, tp: tp, sl: rows.filter(function(r){ return r.e.result === "SL"; }).length, be: rows.filter(function(r){ return r.e.result === "BE"; }).length,
-        win: rows.length ? tp / rows.length : null, avgR: rs.length ? mean(rs) : null, totR: rs.length ? sum(rs) : null, maxFor: mf.length ? mean(mf) : null };
+        win: rows.length ? won / rows.length : null, avgR: rs.length ? mean(rs) : null, totR: rs.length ? sum(rs) : null, maxFor: mf.length ? mean(mf) : null };
     }
     function table(title, rows, keyFn, order){
       var g = {};
@@ -5449,7 +5513,7 @@
         statCard("otSess", "Sessions tested", String(sessions.length), noSetup.length + " with no setup") +
         statCard("otRate", "Setup rate", sessions.length ? fmtPct(withTrade / sessions.length) : "—", "sessions with a trade") +
         statCard("otN", "Trades", String(s.n), s.tp + " TP · " + s.sl + " SL · " + s.be + " BE") +
-        statCard("otWin", "Win rate", fmtPct(s.win), "TP / trades") +
+        statCard("otWin", "Win rate", fmtPct(s.win), "trades closed in profit") +
         statCard("otAvg", "Avg R per trade", '<span class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + "</span>", "expectancy") +
         statCard("otTot", "Total R", '<span class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</span>") +
         statCard("otPerSess", "Avg R per session", sessions.length && s.totR !== null ? fmtR(s.totR / sessions.length) : "—", "counting no-setup sessions as 0") +
@@ -5466,6 +5530,12 @@
         table("By entry number (is one-and-done better?)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
         table("With or against the pre-open trend", rows, function(r){ return r.c.withTrend; }, ["With", "Against", "Range"]) +
         table("With or against the first break", rows, function(r){ return r.c.withBreak; }, ["With the break", "Against the break", "No break"]) +
+        table("First break held or failed", rows, function(r){ return r.s.held; }, OT_HELD) +
+        table("First break failed: traded which way", rows.filter(function(r){ return r.s.held === "Failed (back inside)"; }), function(r){ return r.c.withBreak; }, ["With the break", "Against the break"]) +
+        table("Inside the range", rows, function(r){ return r.s.inRange; }, OT_INRANGE) +
+        table("Entry trigger", rows, function(r){ return r.e.trigger; }, OT_TRIGGERS) +
+        table("Management", rows, function(r){ return r.c.moves ? "SL moved" : "Left alone"; }, ["Left alone", "SL moved"]) +
+        table("Why the last SL move (trailed trades)", rows.filter(function(r){ return r.e.result === "Trailed SL hit"; }), function(r){ var m = r.e.steps.filter(function(st){ return st.sl !== null; }); return m.length ? m[m.length - 1].reason : ""; }, OT_STEP_REASONS) +
         table("Range size (pips)", rows, function(r){ return r.c.size; }, OT_SIZES) +
         table("Price vs midline at entry", rows, function(r){ return r.c.vsMid; }, ["Above", "Below"]) +
         table("Grade", rows, function(r){ return r.e.grade; }, OT_GRADES) +
@@ -5607,21 +5677,21 @@
 
     // ----- CSV (one row per entry, plus no-setup sessions) -----
     $("ot-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Session", "Entry", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Trend before open", "First break", "News",
-        "Result", "No-setup reason", "Grade", "Setup", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "Target", "Exit (if closed early)",
+      var head = ["Date", "Day", "Session", "Entry", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Trend before open", "Inside the range", "First break", "Break time", "First break held?", "Back inside at", "News",
+        "Result", "No-setup reason", "Grade", "Setup", "Entry trigger", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "Target", "Exit (if closed early)", "SL moves", "Last SL",
         "Planned R", "R", "Price vs midline", "With pre-open trend?", "With first break?", "Max R for", "Max R against", "Silver", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
-        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.trend, s.firstBreak, s.news];
+        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.trend, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime, s.news];
         var tail = [s.silver, s.dayType, s.notes];
-        if(s.noSetup){ out.push(base.concat(["1st"], box, ["No setup", s.reason], new Array(18).fill(""), tail)); return; }
+        if(s.noSetup){ out.push(base.concat(["1st"], box, ["No setup", s.reason], new Array(22).fill(""), tail)); return; }
         s.entries.forEach(function(e, i){
           if(!e.result) return;
           var c = orbCalc(s, e, pip());
-          out.push(base.concat([["1st", "2nd", "3rd"][i] || (i + 1) + "th"], box, [e.result, "", e.grade, e.setup, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
-            c.plannedR, c.r, c.vsMid, c.withTrend, c.withBreak, e.maxFor, e.maxAgainst], tail));
+          out.push(base.concat([["1st", "2nd", "3rd"][i] || (i + 1) + "th"], box, [e.result, "", e.grade, e.setup, e.trigger, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
+            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withTrend, c.withBreak, e.maxFor, e.maxAgainst], tail));
         });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
