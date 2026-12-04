@@ -11,42 +11,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { sym: XAUUSD, start: "2014-01-01", end: "2014-12-31", tag: "2014" }
-          - { sym: XAUUSD, start: "2015-01-01", end: "2015-12-31", tag: "2015" }
-          - { sym: XAUUSD, start: "2016-01-01", end: "2016-12-31", tag: "2016" }
-          - { sym: XAUUSD, start: "2017-01-01", end: "2017-12-31", tag: "2017" }
-          - { sym: XAUUSD, start: "2018-01-01", end: "2018-12-31", tag: "2018" }
-          - { sym: XAUUSD, start: "2019-01-01", end: "2019-12-31", tag: "2019" }
-          - { sym: XAUUSD, start: "2020-01-01", end: "2020-12-31", tag: "2020" }
-          - { sym: XAUUSD, start: "2021-01-01", end: "2021-12-31", tag: "2021" }
-          - { sym: XAUUSD, start: "2022-01-01", end: "2022-12-31", tag: "2022" }
-          - { sym: XAUUSD, start: "2023-01-01", end: "2023-12-31", tag: "2023" }
-          - { sym: XAUUSD, start: "2024-01-01", end: "2024-12-31", tag: "2024" }
-          - { sym: XAUUSD, start: "2026-11-19", end: "today", tag: "2026tail" }
+        chunk: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
-      - name: Download ${{ matrix.sym }} M1 (Dukascopy, bid, GMT)
+      - name: Re-fetch missing gold days, chunk ${{ matrix.chunk }} (Dukascopy, bid, GMT)
         shell: python
         env:
-          SYM: ${{ matrix.sym }}
-          START: ${{ matrix.start }}
-          END: ${{ matrix.end }}
-          TAG: ${{ matrix.tag }}
+          SYM: XAUUSD
+          CHUNK: ${{ matrix.chunk }}
         run: |
           import urllib.request, lzma, struct, datetime as dt, csv, time, sys, os
           from concurrent.futures import ThreadPoolExecutor
           sym = os.environ["SYM"]
-          start = dt.date.fromisoformat(os.environ["START"])
-          end = dt.date.today() if os.environ["END"] == "today" else dt.date.fromisoformat(os.environ["END"])
-          tag = os.environ["TAG"]
-          # Saturdays have no trading
-          days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
-          days = [d for d in days if d.weekday() != 5]
+          ch = int(os.environ["CHUNK"]); tag = "fill" + str(ch)
+          # re-fetch only the weekdays that failed in the first download
+          alld = [dt.date.fromisoformat(x.strip()) for x in open("data/missing_days.txt") if x.strip()]
+          days = alld[ch::6]
           def get(d):
               url = f"https://datafeed.dukascopy.com/datafeed/{sym}/{d.year}/{d.month-1:02d}/{d.day:02d}/BID_candles_min_1.bi5"
               err = None
-              for a in range(6):
+              for a in range(12):
                   try:
                       raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=25).read()
                       out = []
@@ -58,11 +42,11 @@ jobs:
                               if v > 0: out.append([(base + dt.timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M"), o/div, hi/div, lo/div, c/div, round(v, 4)])
                       return d, out, None
                   except Exception as e:
-                      err = e; time.sleep(2 * (a + 1))
+                      err = e; time.sleep(4 * (a + 1))
               return d, [], str(err)
           rows, fails = [], []
           t0 = time.time()
-          with ThreadPoolExecutor(10) as ex:
+          with ThreadPoolExecutor(3) as ex:
               for n, (d, out, err) in enumerate(ex.map(get, days)):
                   rows += out
                   if err and d.weekday() < 5: fails.append((str(d), err))
@@ -72,11 +56,10 @@ jobs:
               w = csv.writer(f); w.writerow(["time_gmt", "open", "high", "low", "close", "volume"]); w.writerows(rows)
       - name: Commit data to this branch
         env:
-          SYM: ${{ matrix.sym }}
-          TAG: ${{ matrix.tag }}
+          CHUNK: ${{ matrix.chunk }}
         run: |
-          f=$(echo "$SYM" | tr 'A-Z' 'a-z')_${TAG}_m1_gmt.csv
+          f=xauusd_fill${CHUNK}_m1_gmt.csv
           mkdir -p data && gzip -c "$f" > "data/$f.gz"
           git config user.name "data-bot" && git config user.email "data-bot@users.noreply.github.com"
-          git add "data/$f.gz" && git commit -m "$SYM $TAG M1 data [skip ci]"
+          git add "data/$f.gz" && git commit -m "XAUUSD gap fill ${CHUNK} [skip ci]"
           for i in 1 2 3 4 5; do git pull --rebase -q && git push && break; sleep 5; done
