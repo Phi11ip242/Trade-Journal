@@ -1359,3 +1359,5 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sm-step-top .sm-step-time{ width: 74px; font-variant-numeric: tabular-nums; }
 .sm-step-top .danger{ margin-left: auto; }
 .sm-mgmt .form-actions{ margin-top: 6px; }
+.sm-step-top label{ display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-dim); }
+.sm-step-top label input{ width: 110px; }
