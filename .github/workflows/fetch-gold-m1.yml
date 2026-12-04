@@ -12,8 +12,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { sym: XAUUSD, start: "2025-01-01", end: "2025-12-31", tag: "2025" }
-          - { sym: XAGUSD, start: "2025-01-01", end: "2025-12-31", tag: "2025" }
+          - { sym: XAUUSD, start: "2014-01-01", end: "2014-12-31", tag: "2014" }
+          - { sym: XAUUSD, start: "2015-01-01", end: "2015-12-31", tag: "2015" }
+          - { sym: XAUUSD, start: "2016-01-01", end: "2016-12-31", tag: "2016" }
+          - { sym: XAUUSD, start: "2017-01-01", end: "2017-12-31", tag: "2017" }
+          - { sym: XAUUSD, start: "2018-01-01", end: "2018-12-31", tag: "2018" }
+          - { sym: XAUUSD, start: "2019-01-01", end: "2019-12-31", tag: "2019" }
+          - { sym: XAUUSD, start: "2020-01-01", end: "2020-12-31", tag: "2020" }
+          - { sym: XAUUSD, start: "2021-01-01", end: "2021-12-31", tag: "2021" }
+          - { sym: XAUUSD, start: "2022-01-01", end: "2022-12-31", tag: "2022" }
+          - { sym: XAUUSD, start: "2023-01-01", end: "2023-12-31", tag: "2023" }
+          - { sym: XAUUSD, start: "2024-01-01", end: "2024-12-31", tag: "2024" }
           - { sym: XAUUSD, start: "2026-11-19", end: "today", tag: "2026tail" }
     steps:
       - uses: actions/checkout@v4
