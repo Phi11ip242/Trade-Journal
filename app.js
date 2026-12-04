@@ -1099,7 +1099,14 @@
       prev.direction === t.direction &&
       prev.source === t.source &&
       accountIdOf(prev, settings) === accountIdOf(t, settings) &&
-      Math.abs(b - a) < IDEA_ENTRY_GAP_PIPS * pairSpec(settings, t.pair).pipSize;
+      (Math.abs(b - a) < IDEA_ENTRY_GAP_PIPS * pairSpec(settings, t.pair).pipSize || sameStop(prev, t));
+  }
+  // Legs of one signal share its stop, even when the ladder spreads the
+  // entries wider than the gap (e.g. Aaron's sells from 3704 up to 3723,
+  // all with SL 3726). A stop parked at the trade's own entry (BE) doesn't count.
+  function sameStop(prev, t){
+    var sa = num(prev.stopLoss), sb = num(t.stopLoss);
+    return sa !== null && sb !== null && sa === sb && sa !== num(prev.entry) && sb !== num(t.entry);
   }
 
   // The plan stop distance for a source, in pips from the idea's WORST entry:
