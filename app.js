@@ -5130,7 +5130,9 @@
       time: str(e.time).slice(0, 5), price: num(e.price), sl: num(e.sl), tp: num(e.tp),
       slAt: otPick(OT_SLAT, e.slAt), target: otPick(OT_TARGET, e.target), result: otPick(OT_RESULT, e.result), exit: num(e.exit),
       maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), grade: otPick(OT_GRADES, e.grade), trigger: otPick(OT_TRIGGERS, e.trigger),
-      steps: Array.isArray(e.steps) ? e.steps.slice(0, 20).map(normalizeOrbStep) : [] };
+      steps: Array.isArray(e.steps) ? e.steps.slice(0, 20).map(normalizeOrbStep) : [],
+      // A setup seen but not taken: logged with what it would have done, kept out of the real stats.
+      missed: e.missed === true, missedWhy: str(e.missedWhy).slice(0, 1000) };
   }
   // One SL move after entry: when, where to, why.
   function normalizeOrbStep(x){
@@ -5267,10 +5269,14 @@
     // ----- one session card -----
     function sessionSummary(s){
       if(!s || !otReviewed(s)) return s && (s.high !== null || s.entries.some(otEntryUsed)) ? '<span class="rv-pill todo">In progress</span>' : '<span class="rv-pill ot-none">Not tested</span>';
-      if(s.noSetup) return '<span class="rv-pill ot-none">No setup' + (s.reason ? " · " + escapeHtml(s.reason) : "") + "</span>";
-      var rs = s.entries.map(function(e){ return orbCalc(s, e, pip()).r; }).filter(function(r){ return r !== null; });
-      var tot = rs.length ? sum(rs) : null, n = s.entries.filter(function(e){ return e.result; }).length;
-      return '<span class="rv-pill ' + (tot > 0 ? "ok" : tot < 0 ? "bad" : "ot-none") + '">' + n + " trade" + (n === 1 ? "" : "s") + " · " + fmtR(tot) + "</span>";
+      var nmiss = s.entries.filter(function(e){ return e.missed && e.result; }).length;
+      if(s.noSetup) return '<span class="rv-pill ot-none">No setup' + (s.reason ? " · " + escapeHtml(s.reason) : "") + (nmiss ? " · " + nmiss + " missed" : "") + "</span>";
+      var taken = s.entries.filter(function(e){ return !e.missed; }), nm = s.entries.filter(function(e){ return e.missed && e.result; }).length;
+      var rs = taken.map(function(e){ return orbCalc(s, e, pip()).r; }).filter(function(r){ return r !== null; });
+      var tot = rs.length ? sum(rs) : null, n = taken.filter(function(e){ return e.result; }).length;
+      var miss = nm ? " · " + nm + " missed" : "";
+      if(!n) return '<span class="rv-pill ot-none">No trade' + miss + "</span>";
+      return '<span class="rv-pill ' + (tot > 0 ? "ok" : tot < 0 ? "bad" : "ot-none") + '">' + n + " trade" + (n === 1 ? "" : "s") + " · " + fmtR(tot) + miss + "</span>";
     }
     function cardHtml(sess){
       var s = find(curDate, sess) || normalizeOrbSession({ date: curDate, session: sess });
@@ -5298,7 +5304,9 @@
           '<button type="button" class="bt-chip' + (!s.noSetup ? " on" : "") + '" data-act="trade">Took a trade</button>' +
           '<button type="button" class="bt-chip' + (s.noSetup ? " on" : "") + '" data-act="nosetup">No setup</button></div></div>';
       if(s.noSetup){
-        h += '<div class="ot-row"><span class="label">Why no setup</span><div class="bt-chips">' + chips("reason", OT_REASONS, s.reason) + "</div></div>";
+        h += '<div class="ot-row"><span class="label">Why no setup</span><div class="bt-chips">' + chips("reason", OT_REASONS, s.reason) + "</div></div>" +
+          s.entries.map(function(e, i){ return e.missed ? entryBlock(s, e, i) : ""; }).join("") +
+          '<div class="form-actions"><button type="button" class="ghost small" data-act="addmissed">+ Log a missed setup</button></div>';
       } else {
         h += entries.map(function(e, i){ return entryBlock(s, e, i); }).join("") +
           '<div class="form-actions"><button type="button" class="ghost small" data-act="add">+ Add another entry</button></div>';
@@ -5325,10 +5333,16 @@
       return bits.join(" · ") + (c.warn ? '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>" : "");
     }
     function entryBlock(s, e, i){
-      var label = (["1st", "2nd", "3rd"][i] || (i + 1) + "th") + " entry";
-      return '<div class="ot-entry" data-e="' + i + '">' +
+      var label = e.missed ? "Missed setup" : (["1st", "2nd", "3rd"][i] || (i + 1) + "th") + " entry";
+      return '<div class="ot-entry' + (e.missed ? " ot-missed" : "") + '" data-e="' + i + '">' +
         '<div class="ot-entry-head"><strong>' + label + "</strong>" +
-          (i > 0 || s.entries.length > 1 ? '<button type="button" class="ghost small danger" data-act="del" data-e="' + i + '">' + (armed === "del|" + s.session + "|" + i ? "Tap again to remove" : "Remove") + "</button>" : "") + "</div>" +
+          (i > 0 || s.entries.length > 1 || e.missed ? '<button type="button" class="ghost small danger" data-act="del" data-e="' + i + '">' + (armed === "del|" + s.session + "|" + i ? "Tap again to remove" : "Remove") + "</button>" : "") + "</div>" +
+        '<div class="ot-row"><div class="bt-chips">' +
+          '<button type="button" class="bt-chip' + (!e.missed ? " on" : "") + '" data-act="taken" data-e="' + i + '">Took it</button>' +
+          '<button type="button" class="bt-chip' + (e.missed ? " on" : "") + '" data-act="missed" data-e="' + i + '">Missed it</button></div></div>' +
+        (e.missed ? '<div class="ot-row"><span class="label">Why I missed it <span class="hint">— and what would make me take it next time</span></span>' +
+          '<textarea data-k="missedWhy" data-e="' + i + '" rows="2" placeholder="e.g. waited for a midline retest that never came; the CHoCH close was the entry">' + escapeHtml(e.missedWhy) + "</textarea>" +
+          '<div class="hint">Fill in entry, SL, TP and the result it would have had. Missed setups are kept out of your real stats.</div></div>' : "") +
         '<div class="ot-row"><span class="label">Grade <span class="hint">— before you press play</span></span><div class="bt-chips">' + chips("grade", OT_GRADES, e.grade, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Setup</span><div class="bt-chips">' + chips("setup", OT_SETUPS, e.setup, i) + "</div></div>" +
         '<div class="ot-row"><span class="label">Entry trigger <span class="hint">— what made you click</span></span><div class="bt-chips">' + chips("trigger", OT_TRIGGERS, e.trigger, i) + "</div></div>" +
@@ -5424,6 +5438,12 @@
       if(act === "add"){
         var s3 = rec(sess); entryAt(s3, Math.max(1, s3.entries.length)); touch(s3); refreshCard(sess); return;
       }
+      if(act === "addmissed"){
+        var s7 = rec(sess); s7.entries.push(normalizeOrbEntry({ missed: true })); touch(s7); refreshCard(sess); return;
+      }
+      if(act === "taken" || act === "missed"){
+        var s8 = rec(sess), e8 = entryAt(s8, +btn.dataset.e); e8.missed = act === "missed"; touch(s8); refreshCard(sess); renderStats(); return;
+      }
       if(act === "addstep" || act === "delstep"){
         var s5 = rec(sess), e5 = entryAt(s5, +btn.dataset.e);
         if(act === "addstep") e5.steps.push(normalizeOrbStep({}));
@@ -5491,13 +5511,14 @@
     $("ot-resume").addEventListener("click", function(){ go(nextToTest()); });
 
     // ----- stats -----
-    function tradeRows(){
+    function tradeRows(missed){
       var rows = [];
       log().forEach(function(s){
-        if(s.noSetup || (filter && s.session !== filter)) return;
-        s.entries.forEach(function(e, i){
-          if(!e.result) return;
-          rows.push({ s: s, e: e, n: i, c: orbCalc(s, e, pip()) });
+        if((s.noSetup && !missed) || (filter && s.session !== filter)) return;
+        var n = 0;
+        s.entries.forEach(function(e){
+          if(!e.result || !!e.missed !== !!missed) return;
+          rows.push({ s: s, e: e, n: n++, c: orbCalc(s, e, pip()) });
         });
       });
       var ord = { Asia: 0, London: 1, NY: 2 };
@@ -5524,6 +5545,15 @@
             '<td class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + '</td><td class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</td><td>" + fmtN(s.maxFor, 1) + "</td></tr>";
         }).join("") + "</tbody></table></div></div>";
     }
+    // Missed setups: what each would have made and why it was missed, to learn from.
+    function missedHtml(mrows){
+      if(!mrows.length) return "";
+      return '<div class="bt-break ot-missed-list"><h3>Missed setups — what they would have made</h3><div class="mini-scroll"><table class="mini-table"><thead><tr><th>Day</th><th>Session</th><th>Setup / trigger</th><th>R</th><th>Why I missed it</th></tr></thead><tbody>' +
+        mrows.slice().reverse().map(function(r){
+          return "<tr><td>" + escapeHtml(r.s.date) + "</td><td>" + (r.s.session === "NY" ? "New York" : r.s.session) + "</td><td>" + escapeHtml([r.e.setup, r.e.trigger].filter(Boolean).join(" · ") || "—") +
+            '</td><td class="' + rCls(r.c.r) + '">' + fmtR(r.c.r) + '</td><td class="ot-why">' + escapeHtml(r.e.missedWhy || "—") + "</td></tr>";
+        }).join("") + "</tbody></table></div></div>";
+    }
     function renderStats(){
       clearTimeout(statsTimer);
       renderDays();
@@ -5532,8 +5562,8 @@
       }).join("");
       var sessions = log().filter(function(s){ return otReviewed(s) && (!filter || s.session === filter); });
       var noSetup = sessions.filter(function(s){ return s.noSetup; });
-      var withTrade = sessions.length - noSetup.length;
-      var rows = tradeRows(), s = summary(rows);
+      var withTrade = sessions.filter(function(x){ return !x.noSetup && x.entries.some(function(e){ return e.result && !e.missed; }); }).length;
+      var rows = tradeRows(), s = summary(rows), mrows = tradeRows(true), ms = summary(mrows);
       var ranges = sessions.map(function(x){ return orbCalc(x, null, pip()).rangePips; }).filter(function(v){ return v !== null; });
       $("ot-tiles").innerHTML =
         statCard("otSess", "Sessions tested", String(sessions.length), noSetup.length + " with no setup") +
@@ -5544,13 +5574,14 @@
         statCard("otTot", "Total R", '<span class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</span>") +
         statCard("otPerSess", "Avg R per session", sessions.length && s.totR !== null ? fmtR(s.totR / sessions.length) : "—", "counting no-setup sessions as 0") +
         statCard("otMax", "Avg max R for", fmtN(s.maxFor, 1), "how far trades ran — held vs TP") +
-        statCard("otRange", "Avg range", ranges.length ? fmtN(mean(ranges), 0) + " pips" : "—");
+        statCard("otRange", "Avg range", ranges.length ? fmtN(mean(ranges), 0) + " pips" : "—") +
+        statCard("otMissed", "Missed setups", String(ms.n), ms.n ? "would have made " + fmtR(ms.totR) + " · not in your stats" : "seen but not taken");
       renderChart(rows);
       var wd = ["Mon", "Tue", "Wed", "Thu", "Fri"];
       var reasons = {};
       noSetup.forEach(function(x){ var k = x.reason || "—"; reasons[k] = (reasons[k] || 0) + 1; });
       var reasonKeys = OT_REASONS.concat(["—"]).filter(function(k){ return reasons[k]; });
-      $("ot-breakdowns").innerHTML = rows.length || noSetup.length ?
+      $("ot-breakdowns").innerHTML = (rows.length || noSetup.length || mrows.length ?
         (filter ? "" : table("By session", rows, function(r){ return r.s.session === "NY" ? "New York" : r.s.session; }, ["Asia", "London", "New York"])) +
         table("Setup", rows, function(r){ return r.e.setup; }, OT_SETUPS) +
         table("By entry number (is one-and-done better?)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
@@ -5571,7 +5602,7 @@
         table("Weekday", rows, function(r){ return wd[parseLocalDate(r.s.date).getDay() - 1]; }, wd) +
         (reasonKeys.length ? '<div class="bt-break"><h3>Why no setup (sessions)</h3><table class="mini-table"><tbody>' +
           reasonKeys.map(function(k){ return "<tr><td>" + escapeHtml(k) + "</td><td>" + reasons[k] + "</td></tr>"; }).join("") + "</tbody></table></div>" : "")
-        : '<div class="hint">Stats show up here as you test sessions. Judge nothing before about 30 trades.</div>';
+        : '<div class="hint">Stats show up here as you test sessions. Judge nothing before about 30 trades.</div>') + missedHtml(mrows);
     }
     function renderChart(rows){
       var el = $("ot-chart");
@@ -5615,8 +5646,9 @@
           var s = by[d].filter(function(y){ return y.session === x; })[0];
           var lab = x === "NY" ? "NY" : x;
           if(!s || !otReviewed(s)) return '<span class="ot-dm">' + lab + " ·</span>";
-          if(s.noSetup) return '<span class="ot-dm">' + lab + " –</span>";
-          var rs = s.entries.map(function(e){ return orbCalc(s, e, pip()).r; }).filter(function(r){ return r !== null; });
+          var taken = s.entries.filter(function(e){ return e.result && !e.missed; });
+          if(s.noSetup || !taken.length) return '<span class="ot-dm">' + lab + " –" + (s.entries.some(function(e){ return e.missed && e.result; }) ? " (missed)" : "") + "</span>";
+          var rs = taken.map(function(e){ return orbCalc(s, e, pip()).r; }).filter(function(r){ return r !== null; });
           var t = rs.length ? sum(rs) : 0; tot += t; any = true;
           return '<span class="ot-dm ' + rCls(t) + '">' + lab + " " + fmtR(t) + "</span>";
         }).join("");
@@ -5700,21 +5732,23 @@
 
     // ----- CSV (one row per entry, plus no-setup sessions) -----
     $("ot-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Session", "Entry", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at",
+      var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at",
         "Result", "No-setup reason", "Grade", "Setup", "Entry trigger", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "Target", "Exit (if closed early)", "SL moves", "Last SL",
-        "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Day type", "Notes"];
+        "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
         var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime];
         var tail = [s.dayType, s.notes];
-        if(s.noSetup){ out.push(base.concat(["1st"], box, ["No setup", s.reason], new Array(20).fill(""), tail)); return; }
-        s.entries.forEach(function(e, i){
-          if(!e.result) return;
+        if(s.noSetup) out.push(base.concat(["1st", ""], box, ["No setup", s.reason], new Array(21).fill(""), tail));
+        var n = 0;
+        s.entries.forEach(function(e){
+          if(!e.result || (s.noSetup && !e.missed)) return;
           var c = orbCalc(s, e, pip());
-          out.push(base.concat([["1st", "2nd", "3rd"][i] || (i + 1) + "th"], box, [e.result, "", e.grade, e.setup, e.trigger, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
-            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withBreak, e.maxFor, e.maxAgainst], tail));
+          out.push(base.concat([e.missed ? "Missed" : ["1st", "2nd", "3rd"][n] || (n + 1) + "th", e.missed ? "Missed" : "Taken"], box, [e.result, "", e.grade, e.setup, e.trigger, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
+            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withBreak, e.maxFor, e.maxAgainst, e.missedWhy], tail));
+          if(!e.missed) n++;
         });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
