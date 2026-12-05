@@ -5070,14 +5070,14 @@
   // Replay tester for the 15-minute opening range at the three opens (Asia,
   // London, NYSE) — the same fields as the ORB Backtest sheet. Per session:
   // the box (high/low → midline, range, size) and the context; then each entry.
-  // Planned R, R, price vs the midline and with/against the pre-open trend work
+  // Planned R, R, price vs the midline and with/against the first break work
   // themselves out. Stored in settings.orbLog (one record per date + session),
   // settings.orbIdeas and settings.orbRules (null = the starter versions).
   var OT_SESSIONS = ["Asia", "London", "NY"];
   var OT_TREND = ["Up", "Down", "Range"];
   var OT_BREAK = ["High", "Low", "None"];
   var OT_NEWS = ["None", "Red folder"];
-  var OT_REASONS = ["No break", "Chopped inside range", "No pattern", "Against my bias", "News", "Range too big", "Other"];
+  var OT_REASONS = ["No break", "Chopped inside range", "No pattern", "No confirmation candle", "News spike", "Range too big", "Other"];
   var OT_SETUPS = ["Breakout continuation", "Break & retest (BNR)", "Three-bar", "Structure break", "Failed move (break-back)", "Midline reject", "Midline reclaim"];
   var OT_TF = ["1M", "2M", "5M", "15M"];
   var OT_SLAT = ["Other side of range", "Midline", "Three-bar candle 2", "Structure", "Fixed"];
@@ -5087,8 +5087,8 @@
   // what made you click, and every SL move after entry (with why).
   var OT_INRANGE = ["Drifting up (HH/HL)", "Drifting down (LH/LL)", "Two-sided chop", "One big candle"];
   var OT_HELD = ["Held", "Failed (back inside)"];
-  var OT_TRIGGERS = ["Big-body candle close", "Close back inside", "Wick rejection", "Retest hold", "Three-bar", "CHoCH", "iFVG", "Engulfing"];
-  var OT_STEP_REASONS = ["+1R", "Midline crossed", "Structure / new swing", "Big candle against", "News coming", "Session ending", "Other"];
+  var OT_TRIGGERS = ["Big-body candle close", "Close back inside", "Wick rejection", "Retest hold", "Consolidation break", "Three-bar", "Engulfing", "Morning / evening star", "CHoCH", "iFVG"];
+  var OT_STEP_REASONS = ["+1R", "Midline crossed", "Structure / new swing", "Big candle against", "Wick rejection against", "News coming", "Session ending", "Other"];
   var OT_SILVER = ["Broke same way", "Lagged", "Not checked"];
   var OT_DAYTYPE = ["Trend", "Range / chop", "V reversal"];
   var OT_GRADES = ["A+", "A", "B"];
@@ -5101,27 +5101,27 @@
     "2026-11-26": "US Thanksgiving — NY thin", "2026-12-28": "UK holiday — London thin"
   };
   var OT_IDEAS_DEFAULT = [
-    ["Max: above the midline = bullish, below = bearish", "'Price vs midline' is set from the entry price — compare the two rows in the stats", "Watching"],
-    ["Max: \"nothing more bullish than a failed bearish move\" — break out, then close back inside through the midline = trade the other way", "Setup = Failed move (break-back)", "Watching"],
-    ["Max: three-bar after the break — enter on the break of bar 2, stop beyond bar 2", "Setup = Three-bar, SL placed at = Three-bar candle 2", "Watching"],
-    ["Max: take out the last lower high / higher low before the open = trend flips", "Trend before open + Setup = Structure break", "Watching"],
-    ["Max: Fridays give the cleanest trend days", "Compare R by weekday once there are 50+ trades", "Watching"],
-    ["Our data: gold breaking while silver lags looked better than both breaking together", "Silver on every session", "Watching"],
-    ["Our data: fading the opening-range high/low lost in both 2025 and 2026", "If you take a fade, tag it Midline reject / Failed move and compare", "Known"],
-    ["Our data: narrower ranges did better (60–100 pips best in one version)", "Range size is filled in automatically", "Watching"]
+    ["Between the midline and the ORB high = bullish, between the midline and the ORB low = bearish; beyond the high/low = trending", "'Price vs midline' is set from the entry price; compare the rows in the stats", "Watching"],
+    ["Failed break: price breaks out, a candle closes back inside, trade the other way", "First break held? = Failed; Setup = Failed move. Coded test 2014–2022: best idea so far in Asia, weak in NY", "Testing"],
+    ["Big-body 1M close out of the range = the move is real", "Entry trigger = Big-body candle close; compare with the other triggers", "Watching"],
+    ["Chop inside the range (LH/LL) = weakness on that side, break goes the other way", "Inside the range = Drifting down / up; compare with the first break direction", "Watching"],
+    ["Morning / evening star at an ORB edge or the midline", "Entry trigger = Morning / evening star", "Watching"],
+    ["Trades ran 3–6R before turning in the first 5 replays: hold or trail beyond 2R?", "Log every SL move with its reason; Max R for shows what holding would have given", "Watching"],
+    ["BE when a candle closes through the midline in my favour", "Log the SL move with reason 'Midline crossed' and compare BE-stopped trades vs where price went", "Watching"],
+    ["Narrower ranges did better in the coded test (60–100 pips best in one version)", "Range size is filled in automatically", "Watching"]
   ];
   var OT_RULES_DEFAULT = [
-    ["Sessions (SAST)", "Asia 03:00, London 09:00, NY 16:30 — the ORB is the first 15-min candle (wicks included); trade until 3 hours after the open. While the US is on summer time (mid-March to early November) everything is an hour earlier — the tester shows the right times for the day."],
-    ["Before the open", "Mark the last lower high (if trending down) or higher low (if trending up) before the open, on 1M/5M. That is your structure level. Note the trend before the open."],
-    ["The box", "ORB high, ORB low and the midline (half-way). Type high and low — midline and range size fill in themselves."],
-    ["Bias", "Above the midline = bullish, below = bearish. A break of the ORB high/low = trending that way. Taking out the pre-open structure level = the old trend is broken."],
-    ["Setups", "Breakout continuation · Break & retest (BNR) of the ORB edge · Three-bar · Structure break · Failed move (breaks out, closes back inside through the midline → trade the other way) · Midline reject / reclaim."],
-    ["Three-bar", "Bar 1 trends, bar 2 pauses, bar 3 breaks bar 2 → enter on the break of bar 2, stop just beyond bar 2."],
-    ["Break & retest", "Price breaks a level (ORB edge, midline, structure), comes back to it and rejects → enter on the rejection candle; stop beyond the retest wick."],
-    ["Targets", "Next level: midline → ORB high/low → next structure — or a fixed 2R. Always log Max R for, so we can compare later."],
-    ["Entries per session", "Max is one-and-done: the 'By entry number' table shows whether 2nd entries add or give back. Add as many entries as you take."],
-    ["Grade (BEFORE the result)", "A+ = break with the pre-open trend + clean pattern (three-bar or BNR) + room to the next level ≥ 2R. A = clean pattern. B = anything forced."],
-    ["Notes", "Anything you notice that you want to test → Test ideas. Change rules only between blocks of ~30 trades, one at a time."]
+    ["Sessions (SAST)", "Asia 03:00, London 09:00, NY 16:30; an hour earlier while the US is on summer time (mid-March to early November). The tester shows the right times for each day. Trade until 3 hours after the open."],
+    ["What I read", "Only the 15-minute ORB (first candle, wicks included) and the 1M price action around it: structure (HH/HL, LH/LL), candle patterns and closes. No pre-open bias, no SMT, no silver."],
+    ["The box", "ORB high, ORB low and the midline (half-way). Type high and low; midline and range size fill in themselves."],
+    ["Midline", "Between the midline and the ORB high = bullish, between the midline and the ORB low = bearish. Beyond the high or low = trending that way."],
+    ["Breaks", "A break counts on a body candle close (BCC) outside the range. A wick out and back is not a break. A close back inside = the break failed."],
+    ["Setups", "Breakout continuation · Break & retest of the ORB edge · Failed move (close back inside → the other way) · Midline reject / reclaim · Three-bar · Structure break."],
+    ["Entry triggers", "Big-body candle close · close back inside · wick rejection · retest hold · consolidation break · engulfing · morning / evening star."],
+    ["Stop and target", "Stop at the invalidation: the midline, the other side of the pattern, or the structure. Target the next ORB level (midline / range high or low) or a fixed 1.5–2R; 1.5R minimum."],
+    ["Management", "Log every SL move with its time and reason (BE on a midline close in my favour, trail under new structure). Max R for tells us later whether holding beats the fixed target."],
+    ["Grade (BEFORE the result)", "A+ = clean 1M pattern at an ORB level + BCC confirmation + room to the target ≥ 2R. A = clean pattern. B = anything forced."],
+    ["Notes", "Write the read in my own words. Anything I want to test → Test ideas. Change rules only between blocks of ~30 trades, one at a time."]
   ];
   function otPick(list, v){ return list.indexOf(v) === -1 ? "" : v; }
   function otTime(v){ var m = /^(\d{1,2}):?(\d{2})$/.exec(str(v).trim()); return m && +m[1] < 24 && +m[2] < 60 ? (m[1].length === 1 ? "0" : "") + m[1] + ":" + m[2] : ""; }
@@ -5270,15 +5270,13 @@
           '<label>ORB low ' + inp("low", numVal(s.low), "e.g. 2644.10") + "</label>" +
           '<div class="ot-calc" data-calc="box">' + boxText(c0) + "</div>" +
         "</div>" +
-        '<div class="ot-step">2 · Context before the trade</div>' +
-        '<div class="ot-row"><span class="label">Trend before open</span><div class="bt-chips">' + chips("trend", OT_TREND, s.trend) + "</div></div>" +
+        '<div class="ot-step">2 · The ORB and the break</div>' +
         '<div class="ot-row"><span class="label">Inside the range <span class="hint">— how price moved in the 15 min</span></span><div class="bt-chips">' + chips("inRange", OT_INRANGE, s.inRange) + "</div></div>" +
         '<div class="ot-row"><span class="label">First break</span><div class="bt-chips">' + chips("firstBreak", OT_BREAK, s.firstBreak) + "</div></div>" +
         (s.firstBreak === "High" || s.firstBreak === "Low" ?
           '<div class="ot-row"><span class="label">Did the first break hold? <span class="hint">— failed = a candle closed back inside the range</span></span><div class="bt-chips">' + chips("held", OT_HELD, s.held) + "</div></div>" +
           '<div class="ot-prices"><label>Break time ' + inp("breakTime", s.breakTime, "candle close", undefined, "numeric") + "</label>" +
           (s.held === "Failed (back inside)" ? "<label>Back inside at " + inp("failTime", s.failTime, "candle close", undefined, "numeric") + "</label>" : "") + "</div>" : "") +
-        '<div class="ot-row"><span class="label">News</span><div class="bt-chips">' + chips("news", OT_NEWS, s.news) + "</div></div>" +
         '<div class="ot-step">3 · What happened</div>' +
         '<div class="ot-row"><div class="bt-chips">' +
           '<button type="button" class="bt-chip' + (!s.noSetup ? " on" : "") + '" data-act="trade">Took a trade</button>' +
@@ -5290,7 +5288,6 @@
           '<div class="form-actions"><button type="button" class="ghost small" data-act="add">+ Add another entry</button></div>';
       }
       h += '<div class="ot-step">4 · After the session</div>' +
-        '<div class="ot-row"><span class="label">Silver</span><div class="bt-chips">' + chips("silver", OT_SILVER, s.silver) + "</div></div>" +
         '<div class="ot-row"><span class="label">Day type</span><div class="bt-chips">' + chips("dayType", OT_DAYTYPE, s.dayType) + "</div></div>" +
         '<div class="ot-row ot-notes"><textarea data-k="notes" rows="2" placeholder="Notes — anything about this session">' + escapeHtml(s.notes) + "</textarea></div>" +
         (find(curDate, sess) ? '<div class="form-actions"><button type="button" class="ghost small danger" data-act="clear">' + (armed === "clear|" + sess ? "Tap again to clear this session" : "Clear session") + "</button></div>" : "") +
@@ -5304,7 +5301,6 @@
     function entryCalcText(s, e){
       var c = orbCalc(s, e, pip()), bits = [];
       if(c.vsMid) bits.push("Price vs midline <strong>" + c.vsMid + "</strong>");
-      if(c.withTrend) bits.push("Pre-open trend <strong>" + c.withTrend + "</strong>");
       if(c.withBreak) bits.push("First break <strong>" + c.withBreak.replace(" the break", "").replace("No break", "none") + "</strong>");
       if(c.risk) bits.push("Risk <strong>" + fmtN(c.risk / pip(), 0) + " pips</strong>");
       bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
@@ -5535,7 +5531,6 @@
         (filter ? "" : table("By session", rows, function(r){ return r.s.session === "NY" ? "New York" : r.s.session; }, ["Asia", "London", "New York"])) +
         table("Setup", rows, function(r){ return r.e.setup; }, OT_SETUPS) +
         table("By entry number (is one-and-done better?)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
-        table("With or against the pre-open trend", rows, function(r){ return r.c.withTrend; }, ["With", "Against", "Range"]) +
         table("With or against the first break", rows, function(r){ return r.c.withBreak; }, ["With the break", "Against the break", "No break"]) +
         table("First break held or failed", rows, function(r){ return r.s.held; }, OT_HELD) +
         table("First break failed: traded which way", rows.filter(function(r){ return r.s.held === "Failed (back inside)"; }), function(r){ return r.c.withBreak; }, ["With the break", "Against the break"]) +
@@ -5549,9 +5544,7 @@
         table("Entry timeframe", rows, function(r){ return r.e.tf; }, OT_TF) +
         table("Stop placed at", rows, function(r){ return r.e.slAt; }, OT_SLAT) +
         table("Target", rows, function(r){ return r.e.target; }, OT_TARGET) +
-        table("Silver", rows, function(r){ return r.s.silver; }, OT_SILVER) +
         table("Day type (logged after)", rows, function(r){ return r.s.dayType; }, OT_DAYTYPE) +
-        table("News", rows, function(r){ return r.s.news; }, OT_NEWS) +
         table("Weekday", rows, function(r){ return wd[parseLocalDate(r.s.date).getDay() - 1]; }, wd) +
         (reasonKeys.length ? '<div class="bt-break"><h3>Why no setup (sessions)</h3><table class="mini-table"><tbody>' +
           reasonKeys.map(function(k){ return "<tr><td>" + escapeHtml(k) + "</td><td>" + reasons[k] + "</td></tr>"; }).join("") + "</tbody></table></div>" : "")
@@ -5684,21 +5677,21 @@
 
     // ----- CSV (one row per entry, plus no-setup sessions) -----
     $("ot-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Session", "Entry", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Trend before open", "Inside the range", "First break", "Break time", "First break held?", "Back inside at", "News",
+      var head = ["Date", "Day", "Session", "Entry", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at",
         "Result", "No-setup reason", "Grade", "Setup", "Entry trigger", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "Target", "Exit (if closed early)", "SL moves", "Last SL",
-        "Planned R", "R", "Price vs midline", "With pre-open trend?", "With first break?", "Max R for", "Max R against", "Silver", "Day type", "Notes"];
+        "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
-        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.trend, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime, s.news];
-        var tail = [s.silver, s.dayType, s.notes];
-        if(s.noSetup){ out.push(base.concat(["1st"], box, ["No setup", s.reason], new Array(22).fill(""), tail)); return; }
+        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime];
+        var tail = [s.dayType, s.notes];
+        if(s.noSetup){ out.push(base.concat(["1st"], box, ["No setup", s.reason], new Array(20).fill(""), tail)); return; }
         s.entries.forEach(function(e, i){
           if(!e.result) return;
           var c = orbCalc(s, e, pip());
           out.push(base.concat([["1st", "2nd", "3rd"][i] || (i + 1) + "th"], box, [e.result, "", e.grade, e.setup, e.trigger, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
-            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withTrend, c.withBreak, e.maxFor, e.maxAgainst], tail));
+            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withBreak, e.maxFor, e.maxAgainst], tail));
         });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
