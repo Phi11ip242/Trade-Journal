@@ -5088,7 +5088,6 @@
   var OT_INRANGE = ["Drifting up (HH/HL)", "Drifting down (LH/LL)", "Two-sided chop", "One big candle"];
   var OT_HELD = ["Held", "Failed (back inside)"];
   var OT_TRIGGERS = ["Big-body candle close", "Close back inside", "Wick rejection", "Retest hold", "Consolidation break", "Three-bar", "Engulfing", "Morning / evening star", "CHoCH", "iFVG"];
-  var OT_STEP_REASONS = ["+1R", "Midline crossed", "Structure / new swing", "Big candle against", "Wick rejection against", "News coming", "Session ending", "Other"];
   var OT_SILVER = ["Broke same way", "Lagged", "Not checked"];
   var OT_DAYTYPE = ["Trend", "Range / chop", "V reversal"];
   var OT_GRADES = ["A+", "A", "B"];
@@ -5136,10 +5135,23 @@
   // One SL move after entry: when, where to, why.
   function normalizeOrbStep(x){
     x = x && typeof x === "object" ? x : {};
-    return { id: str(x.id) || makeId(), time: str(x.time).slice(0, 5), sl: num(x.sl), reason: otPick(OT_STEP_REASONS, x.reason) };
+    // The reason is typed for now; once ~30 trades show the common ones they become buttons.
+    // An older button choice carries over as the typed text.
+    return { id: str(x.id) || makeId(), time: str(x.time).slice(0, 5), sl: num(x.sl), reason: str(x.reason).slice(0, 300) };
+  }
+  // Where a moved SL sits against the entry: still a (smaller) loss = De-risk,
+  // at the entry (within 1 pip) = BE, past it = In profit; further away than
+  // the original stop = Widened.
+  var OT_STAGES = ["Widened", "De-risk", "BE", "In profit"];
+  function orbStepStage(e, st){
+    if(!st || st.sl === null || e.price === null || !e.dir) return "";
+    var sign = e.dir === "Sell" ? -1 : 1, d = (st.sl - e.price) * sign / FALLBACK_PIP_SIZE;
+    if(Math.abs(d) < 1) return "BE";
+    if(d > 0) return "In profit";
+    return e.sl !== null && (st.sl - e.sl) * sign < 0 ? "Widened" : "De-risk";
   }
   function orbStepsText(e){
-    return (e.steps || []).map(function(st){ return (st.time ? st.time + " " : "") + "SL to " + (st.sl === null ? "?" : st.sl) + (st.reason ? " (" + st.reason + ")" : ""); }).join("; ");
+    return (e.steps || []).map(function(st){ var g = orbStepStage(e, st); return (st.time ? st.time + " " : "") + "SL to " + (st.sl === null ? "?" : st.sl) + (g ? " [" + g + "]" : "") + (st.reason ? " (" + st.reason.replace(/[;\n]+/g, ",") + ")" : ""); }).join("; ");
   }
   function normalizeOrbSession(s){
     s = s && typeof s === "object" ? s : {};
@@ -5192,6 +5204,10 @@
     var moved = (e.steps || []).filter(function(st){ return st.sl !== null; });
     out.moves = moved.length;
     if(moved.length) out.lastSl = moved[moved.length - 1].sl;
+    // Furthest stage the stop reached, and the stage of the stop that was live at the end.
+    out.stage = moved.reduce(function(best, st){ var g = orbStepStage(e, st); return OT_STAGES.indexOf(g) > OT_STAGES.indexOf(best) ? g : best; }, "");
+    out.lastStage = moved.length ? orbStepStage(e, moved[moved.length - 1]) : "";
+    out.lastSlPips = moved.length && e.price !== null ? Math.round((out.lastSl - e.price) * sign / FALLBACK_PIP_SIZE) : null;
     // Trailed SL hit: the result is wherever the last moved SL was.
     if(e.result === "Trailed SL hit" && out.risk && out.lastSl !== null) out.r = Math.round((out.lastSl - e.price) * sign / out.risk * 100) / 100;
     if(mid !== null && e.price !== null) out.vsMid = e.price >= mid ? "Above" : "Below";
@@ -5305,6 +5321,7 @@
       if(c.risk) bits.push("Risk <strong>" + fmtN(c.risk / pip(), 0) + " pips</strong>");
       bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
       if(e.result) bits.push('Result <strong class="' + rCls(c.r) + '">' + fmtR(c.r) + "</strong>");
+      if(c.moves) bits.push("SL moved " + c.moves + "×, furthest <strong>" + c.stage + "</strong> (last " + (c.lastSlPips > 0 ? "+" : "") + c.lastSlPips + " pips)");
       return bits.join(" · ") + (c.warn ? '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>" : "");
     }
     function entryBlock(s, e, i){
@@ -5336,6 +5353,9 @@
         "</div>";
     }
 
+    function stageBadge(g){
+      return g ? '<span class="rv-pill ' + (g === "In profit" ? "ok" : g === "BE" ? "ot-none" : g === "Widened" ? "bad" : "todo") + '">' + g + "</span>" : "";
+    }
     function stepsBlock(e, i){
       return '<div class="sm-mgmt"><span class="label sm-lbl">Management — every SL move (BE or trail), with time and why</span>' +
         e.steps.map(function(st, j){
@@ -5343,8 +5363,9 @@
           return '<div class="sm-step" data-st="' + j + '">' +
             '<div class="sm-step-top"><input type="text" class="sm-step-time" inputmode="numeric" data-sk="time" data-e="' + i + '" ' + ex + ' value="' + escapeHtml(st.time) + '" placeholder="time">' +
             '<label>New SL <input type="text" inputmode="decimal" data-sk="sl" data-e="' + i + '" ' + ex + ' value="' + escapeHtml(numVal(st.sl)) + '"></label>' +
+            '<span class="ot-stage" data-stage="' + i + '-' + j + '">' + stageBadge(orbStepStage(e, st)) + '</span>' +
             '<button type="button" class="ghost small danger" data-act="delstep" data-e="' + i + '" ' + ex + ' aria-label="Remove this SL move">✕</button></div>' +
-            '<div class="ot-row"><span class="label">Why</span><div class="bt-chips">' + chips("stepReason", OT_STEP_REASONS, st.reason, i, null, ex) + "</div></div></div>";
+            '<div class="ot-row"><input type="text" data-sk="reason" data-e="' + i + '" ' + ex + ' value="' + escapeHtml(st.reason) + '" placeholder="Why here? e.g. midline closed in my favour, under the new higher low"></div></div>';
         }).join("") +
         '<div class="form-actions"><button type="button" class="ghost small" data-act="addstep" data-e="' + i + '">+ SL move</button></div></div>';
     }
@@ -5365,7 +5386,10 @@
       var el = view.querySelector('.ot-card[data-s="' + sess + '"]'); if(!el) return;
       var s = find(curDate, sess); if(!s) return;
       el.querySelector('[data-calc="box"]').innerHTML = boxText(orbCalc(s, null, pip()));
-      s.entries.forEach(function(e, i){ var c = el.querySelector('[data-calc="e' + i + '"]'); if(c) c.innerHTML = entryCalcText(s, e); });
+      s.entries.forEach(function(e, i){
+        var c = el.querySelector('[data-calc="e' + i + '"]'); if(c) c.innerHTML = entryCalcText(s, e);
+        (e.steps || []).forEach(function(st, j){ var b = el.querySelector('[data-stage="' + i + '-' + j + '"]'); if(b) b.innerHTML = stageBadge(orbStepStage(e, st)); });
+      });
       el.querySelector("[data-sum]").innerHTML = sessionSummary(s);
     }
 
@@ -5386,8 +5410,7 @@
         var s = rec(sess), v = btn.dataset.v;
         if(btn.dataset.e !== undefined){
           var e = entryAt(s, +btn.dataset.e);
-          if(g === "stepReason"){ var st = e.steps[+btn.dataset.st]; if(st) st.reason = st.reason === v ? "" : v; }
-          else if(ENTRY_CHIPS[g]) e[g] = e[g] === v ? "" : v;
+          if(ENTRY_CHIPS[g]) e[g] = e[g] === v ? "" : v;
         } else if(SESSION_CHIPS[g]){
           s[g] = s[g] === v ? "" : v;
           if(g === "firstBreak" && s.firstBreak !== "High" && s.firstBreak !== "Low"){ s.held = ""; s.breakTime = ""; s.failTime = ""; }
@@ -5422,7 +5445,7 @@
       var t = ev.target;
       if(t.dataset.sk){
         var sc = rec(t.closest(".ot-card").dataset.s), st = entryAt(sc, +t.dataset.e).steps[+t.dataset.st]; if(!st) return;
-        if(t.dataset.sk === "sl") st.sl = num(t.value.replace(",", ".")); else st.time = str(t.value).slice(0, 5);
+        if(t.dataset.sk === "sl") st.sl = num(t.value.replace(",", ".")); else if(t.dataset.sk === "reason") st.reason = t.value.slice(0, 300); else st.time = str(t.value).slice(0, 5);
         touch(sc); refreshCalc(sc.session); statsSoon(); return;
       }
       var k = t.dataset.k; if(!k) return;
@@ -5536,8 +5559,8 @@
         table("First break failed: traded which way", rows.filter(function(r){ return r.s.held === "Failed (back inside)"; }), function(r){ return r.c.withBreak; }, ["With the break", "Against the break"]) +
         table("Inside the range", rows, function(r){ return r.s.inRange; }, OT_INRANGE) +
         table("Entry trigger", rows, function(r){ return r.e.trigger; }, OT_TRIGGERS) +
-        table("Management", rows, function(r){ return r.c.moves ? "SL moved" : "Left alone"; }, ["Left alone", "SL moved"]) +
-        table("Why the last SL move (trailed trades)", rows.filter(function(r){ return r.e.result === "Trailed SL hit"; }), function(r){ var m = r.e.steps.filter(function(st){ return st.sl !== null; }); return m.length ? m[m.length - 1].reason : ""; }, OT_STEP_REASONS) +
+        table("How far the SL got moved (furthest stage)", rows, function(r){ return r.c.moves ? r.c.stage : "Left alone"; }, ["Left alone", "Widened", "De-risk", "BE", "In profit"]) +
+        table("Closed by a moved SL (stage of that SL)", rows.filter(function(r){ return r.c.moves && (r.e.result === "BE" || r.e.result === "Trailed SL hit"); }), function(r){ return r.c.lastStage; }, OT_STAGES) +
         table("Range size (pips)", rows, function(r){ return r.c.size; }, OT_SIZES) +
         table("Price vs midline at entry", rows, function(r){ return r.c.vsMid; }, ["Above", "Below"]) +
         table("Grade", rows, function(r){ return r.e.grade; }, OT_GRADES) +
