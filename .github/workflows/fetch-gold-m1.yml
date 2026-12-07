@@ -11,22 +11,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chunk: [0, 1]
+        sym: [XAGUSD, EURUSD]
+        year: [2020, 2021, 2022, 2023]
     steps:
       - uses: actions/checkout@v4
-      - name: Re-fetch missing gold days, chunk ${{ matrix.chunk }} (Dukascopy, bid, GMT)
+      - name: Fetch ${{ matrix.sym }} ${{ matrix.year }} M1 (Dukascopy, bid, GMT)
         shell: python
         env:
-          SYM: XAUUSD
-          CHUNK: ${{ matrix.chunk }}
+          SYM: ${{ matrix.sym }}
+          YEAR: ${{ matrix.year }}
         run: |
           import urllib.request, lzma, struct, datetime as dt, csv, time, sys, os
           from concurrent.futures import ThreadPoolExecutor
           sym = os.environ["SYM"]
-          ch = int(os.environ["CHUNK"]); tag = "refill" + str(ch)
-          # re-fetch only the weekdays that failed in the first download
-          alld = [dt.date.fromisoformat(x.strip()) for x in open("data/missing_days.txt") if x.strip()]
-          days = alld[ch::2]
+          yr = int(os.environ["YEAR"]); tag = str(yr)
+          days = [dt.date(yr,1,1) + dt.timedelta(n) for n in range(366)]
+          days = [d for d in days if d.year == yr and d.weekday() != 5]
           def get(d):
               url = f"https://datafeed.dukascopy.com/datafeed/{sym}/{d.year}/{d.month-1:02d}/{d.day:02d}/BID_candles_min_1.bi5"
               err = None
@@ -56,10 +56,11 @@ jobs:
               w = csv.writer(f); w.writerow(["time_gmt", "open", "high", "low", "close", "volume"]); w.writerows(rows)
       - name: Commit data to this branch
         env:
-          CHUNK: ${{ matrix.chunk }}
+          SYM: ${{ matrix.sym }}
+          YEAR: ${{ matrix.year }}
         run: |
-          f=xauusd_refill${CHUNK}_m1_gmt.csv
+          f=$(echo $SYM | tr A-Z a-z)_${YEAR}_m1_gmt.csv
           mkdir -p data && gzip -c "$f" > "data/$f.gz"
           git config user.name "data-bot" && git config user.email "data-bot@users.noreply.github.com"
-          git add "data/$f.gz" && git commit -m "XAUUSD refill ${CHUNK} [skip ci]"
+          git add "data/$f.gz" && git commit -m "$SYM $YEAR [skip ci]"
           for i in 1 2 3 4 5; do git pull --rebase -q && git push && break; sleep 5; done
