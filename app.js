@@ -3290,12 +3290,14 @@
   function openTradeFromOrb(s, e){
     var c = orbCalc(s, e, FALLBACK_PIP_SIZE);
     var conf = ["ORB " + (s.session === "NY" ? "New York" : s.session) + (s.high !== null ? ": high " + s.high + ", low " + s.low : ""),
-      e.setup ? "Setup: " + e.setup : "", e.trigger ? "Trigger: " + e.trigger : "", c.withBreak ? c.withBreak : "", c.vsMid ? "Price vs midline: " + c.vsMid : "",
-      e.tp !== null ? "TP " + e.tp + (e.target ? " — " + e.target : "") : ""].filter(Boolean).join("\n");
+      e.setup || e.setupNote ? "Setup: " + [e.setup, e.setupNote].filter(Boolean).join(" — ") : "",
+      e.trigger || e.triggerNote ? "Trigger: " + [e.trigger, e.triggerNote].filter(Boolean).join(" — ") : "", c.withBreak ? c.withBreak : "", c.vsMid ? "Price vs midline: " + c.vsMid : "",
+      e.slAt || e.slNote ? "SL: " + [e.slAt, e.slNote].filter(Boolean).join(" — ") : "",
+      e.tp !== null ? "TP " + e.tp + (e.target ? " — " + e.target : "") + (e.tpNote ? " — " + e.tpNote : "") : ""].filter(Boolean).join("\n");
     var pair = (settings.pairs || []).map(function(p){ return p.pair; }).filter(function(p){ return /XAU/i.test(p); })[0] || "XAUUSD";
     var t = normalizeTrade({ date: s.date, time: sbTime(e.time), session: sessionForEntry(s.date, sbTime(e.time)) || (s.session === "NY" ? "New York" : s.session), pair: pair, direction: e.dir,
       source: "Own Trade", account: validActive() || (settings.accounts && settings.accounts[0] ? settings.accounts[0].id : ""),
-      confirmation: conf, entry: e.price, stopLoss: e.sl, closes: [], lesson: [s.notes, (e.steps || []).length ? "SL moves: " + orbStepsText(e) : ""].filter(Boolean).join("\n"),
+      confirmation: conf, entry: e.price, stopLoss: e.sl, closes: [], lesson: [s.notes, (e.steps || []).length ? "SL moves: " + orbStepsText(e) : "", e.resultNote ? "How it played out: " + e.resultNote : ""].filter(Boolean).join("\n"),
       grade: e.grade, rr: c.plannedR || null });
     resetForm();
     fillFormFromTrade(t);
@@ -5151,7 +5153,10 @@
       maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), grade: otPick(OT_GRADES, e.grade), trigger: otPick(OT_TRIGGERS, e.trigger),
       steps: Array.isArray(e.steps) ? e.steps.slice(0, 20).map(normalizeOrbStep) : [],
       // A setup seen but not taken: logged with what it would have done, kept out of the real stats.
-      missed: e.missed === true, missedWhy: str(e.missedWhy).slice(0, 1000), copiedAt: Number(e.copiedAt) || 0 };
+      missed: e.missed === true, missedWhy: str(e.missedWhy).slice(0, 1000), copiedAt: Number(e.copiedAt) || 0,
+      // Free text next to the buttons: one button is the main pick, the note says everything else that happened.
+      setupNote: str(e.setupNote).slice(0, 600), triggerNote: str(e.triggerNote).slice(0, 600), slNote: str(e.slNote).slice(0, 600),
+      tpNote: str(e.tpNote).slice(0, 600), resultNote: str(e.resultNote).slice(0, 600) };
   }
   // One SL move after entry: when, where to, why.
   function normalizeOrbStep(x){
@@ -5377,6 +5382,9 @@
       if(c.moves) bits.push("SL moved " + c.moves + "×, furthest <strong>" + c.stage + "</strong> (last " + (c.lastSlPips > 0 ? "+" : "") + c.lastSlPips + " pips)");
       return bits.join(" · ") + (c.warn ? '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>" : "");
     }
+    function noteBox(k, e, i, ph){
+      return '<textarea class="ot-note" data-k="' + k + '" data-e="' + i + '" rows="1" placeholder="' + ph + '">' + escapeHtml(e[k] || "") + "</textarea>";
+    }
     function entryBlock(s, e, i){
       var label = (s.live ? "Live · " : "") + (e.missed ? "Missed setup" : (["1st", "2nd", "3rd"][i] || (i + 1) + "th") + " entry");
       return '<div class="ot-entry' + (e.missed ? " ot-missed" : "") + '" data-e="' + i + '">' +
@@ -5391,8 +5399,10 @@
           '<textarea data-k="missedWhy" data-e="' + i + '" rows="2" placeholder="e.g. waited for a midline retest that never came; the CHoCH close was the entry">' + escapeHtml(e.missedWhy) + "</textarea>" +
           '<div class="hint">Fill in entry, SL, TP and the result it would have had. Missed setups are kept out of your real stats.</div></div>' : "") +
         '<div class="ot-row"><span class="label">Grade <span class="hint">— before you press play</span></span><div class="bt-chips">' + chips("grade", OT_GRADES, e.grade, i) + "</div></div>" +
-        '<div class="ot-row"><span class="label">Setup</span><div class="bt-chips">' + chips("setup", OT_SETUPS, e.setup, i) + "</div></div>" +
-        '<div class="ot-row"><span class="label">Entry trigger <span class="hint">— what made you click</span></span><div class="bt-chips">' + chips("trigger", OT_TRIGGERS, e.trigger, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Setup</span><div class="bt-chips">' + chips("setup", OT_SETUPS, e.setup, i) + "</div>" +
+          noteBox("setupNote", e, i, "More on the setup — e.g. failed bearish move at ORB low, 2 rejections, then strong close inside") + "</div>" +
+        '<div class="ot-row"><span class="label">Entry trigger <span class="hint">— what made you click</span></span><div class="bt-chips">' + chips("trigger", OT_TRIGGERS, e.trigger, i) + "</div>" +
+          noteBox("triggerNote", e, i, "Everything that made you click — e.g. engulfing + CHoCH + close back inside") + "</div>" +
         '<div class="ot-row"><span class="label">Direction · entry TF</span><div class="bt-chips">' + chips("dir", DIRECTIONS, e.dir, i, function(it){ return it === "Buy" ? "ot-buy" : "ot-sell"; }) +
           '<span class="ot-sep"></span>' + chips("tf", OT_TF, e.tf, i) + "</div></div>" +
         '<div class="ot-prices">' +
@@ -5401,10 +5411,13 @@
           "<label>SL " + inp("sl", numVal(e.sl), "", i) + "</label>" +
           "<label>TP " + inp("tp", numVal(e.tp), "", i) + "</label>" +
         "</div>" +
-        '<div class="ot-row"><span class="label">SL placed at</span><div class="bt-chips">' + chips("slAt", OT_SLAT, e.slAt, i) + "</div></div>" +
-        '<div class="ot-row"><span class="label">Target</span><div class="bt-chips">' + chips("target", OT_TARGET, e.target, i) + "</div></div>" +
+        '<div class="ot-row"><span class="label">SL placed at</span><div class="bt-chips">' + chips("slAt", OT_SLAT, e.slAt, i) + "</div>" +
+          noteBox("slNote", e, i, "Why the SL is there — e.g. above the last LH and the wick of the rejection candle") + "</div>" +
+        '<div class="ot-row"><span class="label">Target</span><div class="bt-chips">' + chips("target", OT_TARGET, e.target, i) + "</div>" +
+          noteBox("tpNote", e, i, "Why the TP is there — e.g. 2R, sits just above the ORB low") + "</div>" +
         stepsBlock(e, i) +
-        '<div class="ot-row"><span class="label">Result</span><div class="bt-chips">' + chips("result", OT_RESULT, e.result, i, resultCls) + "</div></div>" +
+        '<div class="ot-row"><span class="label">Result</span><div class="bt-chips">' + chips("result", OT_RESULT, e.result, i, resultCls) + "</div>" +
+          noteBox("resultNote", e, i, "How it played out — e.g. wicked the BE then ran to full TP") + "</div>" +
         (e.result === "Closed early" ? '<div class="ot-prices"><label>Exit price ' + inp("exit", numVal(e.exit), "", i) + "</label></div>" : "") +
         '<div class="ot-prices">' +
           "<label>Max R for " + inp("maxFor", numVal(e.maxFor), "how far it ran", i) + "</label>" +
@@ -5796,21 +5809,21 @@
     // ----- CSV (one row per entry, plus no-setup sessions) -----
     $("ot-csv").addEventListener("click", function(){
       var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at",
-        "Result", "No-setup reason", "Grade", "Setup", "Entry trigger", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "Target", "Exit (if closed early)", "SL moves", "Last SL",
-        "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Day type", "Notes"];
+        "Result", "No-setup reason", "Grade", "Setup", "Setup notes", "Entry trigger", "Trigger notes", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "SL notes", "Target", "Target notes", "Exit (if closed early)", "SL moves", "Last SL",
+        "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Result notes", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
         var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime];
         var tail = [s.dayType, s.notes];
-        if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(21).fill(""), tail));
+        if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(26).fill(""), tail));
         var n = 0;
         s.entries.forEach(function(e){
           if(!e.result || (s.noSetup && !e.missed)) return;
           var c = orbCalc(s, e, pip());
-          out.push(base.concat([e.missed ? "Missed" : ["1st", "2nd", "3rd"][n] || (n + 1) + "th", orbKind(s, e)], box, [e.result, "", e.grade, e.setup, e.trigger, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.target, e.exit,
-            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withBreak, e.maxFor, e.maxAgainst, e.missedWhy], tail));
+          out.push(base.concat([e.missed ? "Missed" : ["1st", "2nd", "3rd"][n] || (n + 1) + "th", orbKind(s, e)], box, [e.result, "", e.grade, e.setup, e.setupNote, e.trigger, e.triggerNote, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.slNote, e.target, e.tpNote, e.exit,
+            orbStepsText(e), c.lastSl, c.plannedR, c.r, c.vsMid, c.withBreak, e.maxFor, e.maxAgainst, e.missedWhy, e.resultNote], tail));
           if(!e.missed) n++;
         });
       });
