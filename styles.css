@@ -1388,3 +1388,6 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .et-quick{ margin-top: 6px; }
 .et-sub{ display: block; margin-top: 8px; }
 .et-cfg{ margin-bottom: 8px; }
+.et-sessions{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 4px; }
+.et-sess{ font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line, rgba(255,255,255,.12)); color: var(--text-dim); }
+.et-sess.done{ border-color: var(--red, #f87171); color: var(--red, #f87171); }
