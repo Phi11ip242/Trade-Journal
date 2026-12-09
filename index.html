@@ -991,6 +991,10 @@
 
     <div class="panel">
       <h2 class="form-title">EMA notes &amp; rules in progress</h2>
+      <div class="grid field-gap et-cfg">
+        <div class="field"><label for="et-ladder">TP ladder (pips from the average entry, worst position first)</label><input type="text" id="et-ladder" inputmode="decimal" placeholder="50, 100, 150, 200, 200"></div>
+        <div class="field"><label for="et-slpips">Default SL (pips from the worst entry)</label><input type="number" id="et-slpips" inputmode="numeric" min="1" step="1"></div>
+      </div>
       <div class="hint">Your running notes on the method — what Aaron says, what you see in your trades. These become the fixed rules later.</div>
       <textarea id="et-notes" rows="8" placeholder="e.g. A+ = EMAs from 3 TFs at one price (15M + 30M + 1H). Enter ~10 pips before a HTF EMA, ~10 pips past a LTF EMA. One loss per session."></textarea>
     </div>
