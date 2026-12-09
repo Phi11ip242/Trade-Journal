@@ -52,6 +52,7 @@
     <button id="tab-list" type="button" data-view="list" class="active">Trade Log</button>
     <button id="tab-backtest" type="button" data-view="backtest">Backtest</button>
     <button id="tab-orb" type="button" data-view="orb">ORB Tester</button>
+    <button id="tab-ema" type="button" data-view="ema">EMA Tester</button>
     <button id="tab-dash" type="button" data-view="dash">Dashboard</button>
     <button id="tab-sizing" type="button" data-view="sizing">Position Sizing</button>
     <button id="tab-review" type="button" data-view="review">Day Review</button>
@@ -959,6 +960,40 @@
       <div id="ot-rules"></div>
       <div class="form-actions field-gap"><button type="button" class="ghost small" id="ot-rules-edit">Edit rules</button></div>
     </details>
+  </section>
+
+  <section id="view-ema" class="view hidden">
+    <div class="panel">
+      <div class="week-bar">
+        <button type="button" class="ghost small" id="et-prev" aria-label="Previous weekday">&lsaquo;</button>
+        <div class="week-range" id="et-date-label"></div>
+        <button type="button" class="ghost small" id="et-next" aria-label="Next weekday">&rsaquo;</button>
+        <div class="week-export">
+          <input type="date" id="et-date" aria-label="Pick a day">
+          <button type="button" class="ghost small" id="et-today">Today</button>
+        </div>
+      </div>
+      <div class="hint">Aaron-style EMA trades from London (09:00) to the New York close. Do the pre-London read first, then log every trade or missed setup in your own words. Every change saves.</div>
+      <div id="et-day"></div>
+    </div>
+
+    <div class="panel">
+      <div class="rv-rules-head"><h2 class="form-title">EMA stats</h2><div class="ot-filter bt-chips" id="et-filter"></div></div>
+      <div class="stats-grid" id="et-tiles"></div>
+      <div class="bt-breakdowns field-gap" id="et-breakdowns"></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="et-csv">Download CSV</button></div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">Days logged</h2>
+      <div class="rv-list" id="et-days"></div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">EMA notes &amp; rules in progress</h2>
+      <div class="hint">Your running notes on the method — what Aaron says, what you see in your trades. These become the fixed rules later.</div>
+      <textarea id="et-notes" rows="8" placeholder="e.g. A+ = EMAs from 3 TFs at one price (15M + 30M + 1H). Enter ~10 pips before a HTF EMA, ~10 pips past a LTF EMA. One loss per session."></textarea>
+    </div>
   </section>
 
   <!-- ============ WEEKLY REVIEW VIEW ============ -->
