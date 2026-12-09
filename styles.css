@@ -1373,3 +1373,9 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .ot-live{ color: #ffb020; font-weight: 700; }
 .ot-live-card{ border-color: rgba(255,176,32,.55); }
 .bt-chip.ot-live-chip.on{ background: rgba(255,176,32,.16); border-color: #ffb020; color: #ffb020; }
+
+/* EMA Tester */
+.et-trend{ display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.et-trend > span{ width: 34px; font-size: 12.5px; color: var(--text-dim); font-weight: 600; }
+#et-notes{ width: 100%; margin-top: 8px; }
+#et-day .ot-row > .ot-note{ margin-top: 6px; }
