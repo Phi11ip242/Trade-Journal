@@ -1379,7 +1379,12 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .et-trend > span{ width: 34px; font-size: 12.5px; color: var(--text-dim); font-weight: 600; }
 #et-notes{ width: 100%; margin-top: 8px; }
 #et-day .ot-row > .ot-note{ margin-top: 6px; }
-.et-legs{ display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 6px; }
-.et-legs label{ font-size: 12.5px; color: var(--text-dim); }
+.et-legs{ display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.et-leg{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line, rgba(255,255,255,.06)); }
+.et-leg > label{ display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-dim); }
+.et-leg > label input{ width: 110px; }
+.et-legx input{ width: 100px; }
+.et-legp{ font-size: 12.5px; color: var(--text-dim); margin-left: auto; }
+.et-quick{ margin-top: 6px; }
 .et-sub{ display: block; margin-top: 8px; }
 .et-cfg{ margin-bottom: 8px; }
