@@ -1391,3 +1391,6 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .et-sessions{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 4px; }
 .et-sess{ font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line, rgba(255,255,255,.12)); color: var(--text-dim); }
 .et-sess.done{ border-color: var(--red, #f87171); color: var(--red, #f87171); }
+.et-nf.on{ background: rgba(148,163,184,.25); border-color: #94a3b8; }
+.et-horizons summary{ cursor: pointer; font-weight: 600; margin: 8px 0; }
+.et-horizons table td:first-child{ font-weight: 600; }
