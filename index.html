@@ -996,6 +996,21 @@
         <div class="field"><label for="et-slpips">Default SL (pips from the worst entry)</label><input type="number" id="et-slpips" inputmode="numeric" min="1" step="1"></div>
       </div>
       <div class="hint">Your running notes on the method — what Aaron says, what you see in your trades. These become the fixed rules later.</div>
+      <details class="et-horizons field-gap">
+        <summary>EMA time spans — what each EMA is averaging (trading hours; ~23 h = 1 day)</summary>
+        <table class="bt-table">
+          <thead><tr><th></th><th>25</th><th>50</th><th>100</th><th>200</th><th>800</th></tr></thead>
+          <tbody>
+            <tr><td>1M</td><td>25 min</td><td>50 min</td><td>1 h 40</td><td>3 h 20</td><td>13 h</td></tr>
+            <tr><td>5M</td><td>2 h</td><td>4 h</td><td>8 h</td><td>17 h</td><td>~3 days</td></tr>
+            <tr><td>15M</td><td>6 h</td><td>12 h</td><td>~1 day</td><td>~2 days</td><td>~9 days</td></tr>
+            <tr><td>30M</td><td>12 h</td><td>~1 day</td><td>~2 days</td><td>~4 days</td><td>~3½ weeks</td></tr>
+            <tr><td>1H</td><td>~1 day</td><td>~2 days</td><td>~4 days</td><td>~9 days</td><td>~7 weeks</td></tr>
+            <tr><td>4H</td><td>~4 days</td><td>~9 days</td><td>~3½ weeks</td><td>~7 weeks</td><td>~6 months</td></tr>
+          </tbody>
+        </table>
+        <div class="hint">Same-span families sit at the same price when the market is calm: <strong>1 day</strong> = 15M 100 · 30M 50 · 1H 25 &nbsp;·&nbsp; <strong>2 days</strong> = 15M 200 · 30M 100 · 1H 50 &nbsp;·&nbsp; <strong>4 days</strong> = 30M 200 · 1H 100 · 4H 25 &nbsp;·&nbsp; <strong>9 days</strong> = 15M 800 · 1H 200 · 4H 50 &nbsp;·&nbsp; <strong>7 weeks</strong> = 1H 800 · 4H 200.</div>
+      </details>
       <textarea id="et-notes" rows="8" placeholder="e.g. A+ = EMAs from 3 TFs at one price (15M + 30M + 1H). Enter ~10 pips before a HTF EMA, ~10 pips past a LTF EMA. One loss per session."></textarea>
     </div>
   </section>

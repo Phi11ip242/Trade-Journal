@@ -5878,12 +5878,13 @@
       else { hits = 0; rest = "Exit price"; }
     }
     // Per position result: "" (open / not set), a TP in pips ("50", "100", …), "BE" (net BE = average entry), "SL" or "X" (exit price in legExit).
-    var legOut = Array.isArray(e.legOut) ? e.legOut.slice(0, ET_MAX_LEGS).map(function(v){ v = str(v); return /^\d+$/.test(v) || v === "BE" || v === "SL" || v === "X" ? v : ""; }) : [];
+    var legOut = Array.isArray(e.legOut) ? e.legOut.slice(0, ET_MAX_LEGS).map(function(v){ v = str(v); return /^\d+$/.test(v) || v === "BE" || v === "SL" || v === "X" || v === "NF" ? v : ""; }) : [];
     while(legOut.length < ET_MAX_LEGS) legOut.push("");
     var legExit = Array.isArray(e.legExit) ? e.legExit.slice(0, ET_MAX_LEGS).map(num) : [];
     while(legExit.length < ET_MAX_LEGS) legExit.push(null);
     var out = { id: str(e.id) || makeId(), missed: e.missed === true, dir: e.dir === "Buy" || e.dir === "Sell" ? e.dir : "",
       time: str(e.time).slice(0, 5), legs: legs, sl: num(e.sl), legOut: legOut, legExit: legExit,
+      orderType: e.orderType === "Market" || e.orderType === "Limits" ? e.orderType : "",
       maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), copiedAt: Number(e.copiedAt) || 0 };
     // Baskets logged as "how many hit TP + where the rest closed" become per-position results (worst first).
     if(legOut.every(function(v){ return !v; }) && hits !== null && !isNaN(hits) && out.dir){
@@ -5919,9 +5920,10 @@
   // where TP k = average entry + ladder[k] pips. Legs past the TPs hit close where "rest" says.
   function emaCalc(e){
     var P = FALLBACK_PIP_SIZE, cfg = emaCfg(), out = { n: 0, avg: null, tps: [], slPips: null, risk: null, plannedR: null, pips: null, usd: null, r: null, warn: "", worst: null,
-      legPips: [null, null, null, null, null], hit: 0, open: 0 };
-    var idx = []; e.legs.forEach(function(v, k){ if(v !== null) idx.push(k); });
+      legPips: [null, null, null, null, null], hit: 0, open: 0, noFill: false };
+    var idx = []; e.legs.forEach(function(v, k){ if(v !== null && e.legOut[k] !== "NF") idx.push(k); });
     out.n = idx.length;
+    out.noFill = !idx.length && e.legs.some(function(v, k){ return v !== null && e.legOut[k] === "NF"; });
     if(!idx.length || !e.dir) return out;
     var d = e.dir === "Sell" ? -1 : 1;
     var order = idx.slice().sort(function(a, b){ return (e.legs[b] - e.legs[a]) * d; });      // worst first
@@ -6015,6 +6017,7 @@
       if(c.slPips !== null) bits.push("SL <strong>" + c.slPips + " pips</strong> from the worst entry");
       var h = bits.join(" · ");
       if(c.tps.length) h += '<div>TPs (worst position first): ' + c.tps.map(function(tp, k){ return "<strong>" + tp + "</strong>"; }).join(" · ") + (c.plannedR !== null ? " · if all hit <strong>" + c.plannedR.toFixed(2) + "R</strong>" : "") + "</div>";
+      if(c.noFill) h += '<div><strong>Limits not filled</strong> — no trade, left out of the win/loss stats.</div>';
       if(c.r !== null) h += '<div>Result <strong class="' + rCls(c.r) + '">' + fmtR(c.r) + "</strong> · " + (c.pips > 0 ? "+" : "") + c.pips + " pips · " + (c.usd >= 0 ? "+$" : "−$") + Math.abs(c.usd).toFixed(2) + " at 0.01 lots each</div>";
       if(c.warn) h += '<div class="warn">' + escapeHtml(c.warn) + "</div>";
       if(lossBefore(d, i)) h += '<div class="warn">One loss per session — there was already a loss in ' + emaSessionName(s) + " before this trade, so this one breaks the rule.</div>";
@@ -6051,7 +6054,7 @@
         return '<div class="et-leg"><label>#' + (k + 1) + " " + inp("leg", numVal(v), k === 0 ? "entry" : "", i, "decimal", ' data-leg="' + k + '"') + "</label>" +
           '<div class="bt-chips">' + tpChoices.map(function(p){ var on = o === String(p);
             return '<button type="button" class="bt-chip ot-tp' + (on ? " on" : "") + '" aria-pressed="' + on + '" data-act="lo" data-e="' + i + '" data-leg="' + k + '" data-v="' + p + '">+' + p + "</button>"; }).join("") +
-            [["BE", "BE", " ot-be"], ["SL", "SL", " ot-sl"], ["X", "Exit", ""]].map(function(x){ var on = o === x[0];
+            [["BE", "BE", " ot-be"], ["SL", "SL", " ot-sl"], ["X", "Exit", ""], ["NF", "Not filled", " et-nf"]].map(function(x){ var on = o === x[0];
               return '<button type="button" class="bt-chip' + x[2] + (on ? " on" : "") + '" aria-pressed="' + on + '" data-act="lo" data-e="' + i + '" data-leg="' + k + '" data-v="' + x[0] + '">' + x[1] + "</button>"; }).join("") +
           "</div>" + (o === "X" ? '<label class="et-legx">Exit ' + inp("lx", numVal(e.legExit[k]), "price", i, "decimal", ' data-leg="' + k + '"') + "</label>" : "") +
           '<span class="et-legp" data-lp="' + i + "-" + k + '">' + (c.legPips[k] === null ? "" : (c.legPips[k] > 0 ? "+" : "") + c.legPips[k] + " pips") + "</span></div>";
@@ -6070,6 +6073,8 @@
         '<div class="ot-row"><span class="label">EMAs lined up</span>' + note("clusterNote", e.clusterNote, "Which EMAs, which TFs, at what price — e.g. 15M 200 + 30M 100 + 1H 50 all ~3768; 1M 25/50 touched twice", i, 2) + "</div>" +
         '<div class="ot-row"><span class="label">Trend / bias</span>' + note("trendNote", e.trendNote, "With or against the trend? How wide are the EMA gaps? 1H closes vs the 25?", i) + "</div>" +
         '<div class="ot-prices"><label>Time ' + inp("time", e.time, "e.g. 10:44", i, "numeric") + "</label></div>" +
+        '<div class="ot-row"><span class="label">Entry type</span><div class="bt-chips">' + chips("orderType", ["Market", "Limits"], e.orderType, i) +
+          '<span class="hint">Limits that never fill: tap "Not filled" on those positions</span></div></div>' +
         '<div class="ot-row"><span class="label">Positions <span class="hint">— entry price, then tap where each one closed</span></span>' +
           '<div class="et-legs">' + e.legs.map(legRow).join("") + "</div>" +
           '<div class="form-actions"><button type="button" class="ghost small" data-act="fill5" data-e="' + i + '">Same price for all 5</button></div>' +
@@ -6148,6 +6153,7 @@
         return '<button type="button" class="bt-chip' + (mode === m[0] ? " on" : "") + '" data-m="' + m[0] + '">' + m[1] + "</button>"; }).join("");
       var t = rows(false), ms = rows(true), a = agg(t), nMiss = 0, days = log().filter(modeOk).filter(function(d){ return d.entries.some(used) || d.preNotes; }).length;
       log().filter(modeOk).forEach(function(d){ nMiss += d.entries.filter(function(e){ return e.missed && used(e); }).length; });
+      var noFills = 0; log().filter(modeOk).forEach(function(d){ noFills += d.entries.filter(function(e){ return !e.missed && emaCalc(e).noFill; }).length; });
       var breaks = []; log().filter(modeOk).forEach(function(d){ d.entries.forEach(function(e, i){ if(!e.missed && done(e) && lossBefore(d, i)) breaks.push({ d: d, e: e, c: emaCalc(e) }); }); });
       var hitsDist = [0, 0, 0, 0, 0, 0]; t.forEach(function(x){ hitsDist[Math.min(5, x.c.hit)]++; });
       $("et-tiles").innerHTML =
@@ -6158,11 +6164,13 @@
         statCard("etTot", "Total R", '<span class="' + rCls(a.tot) + '">' + fmtR(a.tot) + "</span>", a.pips === null ? "" : (a.pips > 0 ? "+" : "") + a.pips + " pips") +
         statCard("etHits", "TPs reached", a.n ? hitsDist.map(function(v, k){ return v ? v + "× " + (k === 0 ? "none" : k + " TP" + (k === 1 ? "" : "s")) : ""; }).filter(Boolean).join(" · ") : "—", "trades by how many positions hit a TP") +
         statCard("etMiss", "Missed setups", String(nMiss), ms.length ? ms.length + " with a result: " + fmtR(agg(ms).tot) : "") +
+        statCard("etNofill", "Limits not filled", String(noFills), "no trade — not in the stats") +
         statCard("etBreak", "Trades after a session loss", String(breaks.length), breaks.length ? "rule breaks: " + fmtR(agg(breaks).tot) : "one loss per session kept");
       function by(f, keys){ return keys.map(function(k){ return [k, t.filter(function(x){ return f(x) === k; })]; }).filter(function(g){ return g[1].length; }); }
       var trendKey = function(x){ var tr = x.d.h1; if(!tr || !x.e.dir) return "1H trend not set"; return tr === "Ranging" ? "1H ranging" : (tr === "Up") === (x.e.dir === "Buy") ? "With the 1H trend" : "Against the 1H trend"; };
       $("et-breakdowns").innerHTML = t.length ? table("By session", by(function(x){ return emaSessionName(emaSession(x.e.time)) || "No time"; }, ["Asia", "London", "New York", "No time"])) +
         table("By direction", by(function(x){ return x.e.dir || "Not set"; }, ["Buy", "Sell", "Not set"])) +
+        table("By entry type", by(function(x){ return x.e.orderType || "Not set"; }, ["Market", "Limits", "Not set"])) +
         table("With / against the 1H trend", by(trendKey, ["With the 1H trend", "Against the 1H trend", "1H ranging", "1H trend not set"])) : '<div class="hint">No finished trades yet — pick how many positions hit their TP and it shows up here.</div>';
       $("et-days").innerHTML = log().filter(function(d){ return d.entries.some(used) || d.preNotes || d.levelsNotes; }).sort(function(x, y){ return x.date < y.date ? 1 : -1; }).map(function(d){
         var tk = d.entries.filter(function(e){ return !e.missed && done(e); }), rs = tk.map(function(e){ return emaCalc(e).r; }).filter(function(r){ return r !== null; });
@@ -6205,11 +6213,11 @@
       }
       if(act === "quick"){
         var dq = rec(), eq = entryAt(dq, +btn.dataset.e);
-        if(btn.dataset.v === "clear"){ for(var z = 0; z < ET_MAX_LEGS; z++){ eq.legOut[z] = ""; eq.legExit[z] = null; } }
+        if(btn.dataset.v === "clear"){ for(var z = 0; z < ET_MAX_LEGS; z++){ if(eq.legOut[z] !== "NF"){ eq.legOut[z] = ""; eq.legExit[z] = null; } } }
         else {
           if(!eq.dir){ var qEl = view.querySelector('[data-calc="' + btn.dataset.e + '"]'); if(qEl) qEl.innerHTML = '<div class="warn">Pick Buy or Sell first.</div>'; return; }
           var lad = emaCfg().ladder, dq2 = eq.dir === "Sell" ? -1 : 1, nHit = +btn.dataset.v;
-          var ord = []; eq.legs.forEach(function(v, k){ if(v !== null) ord.push(k); });
+          var ord = []; eq.legs.forEach(function(v, k){ if(v !== null && eq.legOut[k] !== "NF") ord.push(k); });
           ord.sort(function(a, b){ return (eq.legs[b] - eq.legs[a]) * dq2; });
           ord.forEach(function(k, pos){ eq.legOut[k] = pos < nHit ? String(lad[Math.min(pos, lad.length - 1)]) : "BE"; });
         }
@@ -6275,7 +6283,7 @@
 
     // ----- CSV: one row per trade or missed setup -----
     $("et-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Backtest or live", "Taken or missed", "Session", "4H trend", "1H trend", "15M trend", "Pre-London read", "EMA levels watched", "Direction", "Time",
+      var head = ["Date", "Day", "Backtest or live", "Taken or missed", "Session", "4H trend", "1H trend", "15M trend", "Pre-London read", "EMA levels watched", "Direction", "Time", "Entry type",
         "Positions", "Entry 1", "Entry 2", "Entry 3", "Entry 4", "Entry 5", "Average entry", "SL", "SL pips (worst entry)", "TP ladder", "R if all TPs hit",
         "Result 1", "Result 2", "Result 3", "Result 4", "Result 5", "Positions that hit TP", "Pips", "R",
         "Max pips for", "Max pips against", "EMAs lined up", "Trend / bias", "Entry notes", "SL notes", "TP plan", "Management", "Result notes", "Why missed", "Day notes"];
@@ -6284,9 +6292,9 @@
         var day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(d.date).getDay()];
         d.entries.filter(used).forEach(function(e){
           var c = emaCalc(e);
-          out.push([d.date, day, d.live ? "Live" : "Backtest", e.missed ? "Missed" : "Taken", emaSession(e.time), d.h4, d.h1, d.m15, d.preNotes, d.levelsNotes, e.dir, e.time,
-            c.n].concat(e.legs, [c.avg, e.sl, c.slPips, c.tps.join(" / "), c.plannedR],
-            e.legOut.map(function(o, k){ return /^\d+$/.test(o) ? "TP +" + o : o === "BE" ? "Net BE" : o === "SL" ? "SL" : o === "X" ? "Exit " + (e.legExit[k] === null ? "?" : e.legExit[k]) : ""; }),
+          out.push([d.date, day, d.live ? "Live" : "Backtest", e.missed ? "Missed" : "Taken", emaSession(e.time), d.h4, d.h1, d.m15, d.preNotes, d.levelsNotes, e.dir, e.time, e.orderType,
+            c.noFill ? "Not filled" : c.n].concat(e.legs, [c.avg, e.sl, c.slPips, c.tps.join(" / "), c.plannedR],
+            e.legOut.map(function(o, k){ return /^\d+$/.test(o) ? "TP +" + o : o === "BE" ? "Net BE" : o === "SL" ? "SL" : o === "X" ? "Exit " + (e.legExit[k] === null ? "?" : e.legExit[k]) : o === "NF" ? "Not filled" : ""; }),
             [c.hit, c.pips, c.r,
             e.maxFor, e.maxAgainst, e.clusterNote, e.trendNote, e.entryNote, e.slNote, e.tpNote, e.mgmtNote, e.resultNote, e.missedWhy, d.dayNotes]));
         });
