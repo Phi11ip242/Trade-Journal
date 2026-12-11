@@ -259,6 +259,7 @@
       orbIdeas: null,                     // ORB Tester test ideas; null = the starter list
       orbRules: null,                     // ORB Tester rules; null = ORB rules v1
       emaLog: [],                         // EMA Tester: one record per day (London open to New York close)
+      orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
       emaNotes: "",                       // EMA Tester: free notes / rules in progress
       emaCfg: null                        // EMA Tester: TP ladder + default SL; null = 50/100/150/200/200, 100 pips
     };
@@ -925,6 +926,8 @@
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
+    d.orbShow = Array.isArray(s.orbShow) ? s.orbShow.filter(function(x){ return ["Asia", "London", "NY"].indexOf(x) >= 0; }) : null;
+    if(d.orbShow && !d.orbShow.length) d.orbShow = null;
     d.emaNotes = str(s.emaNotes).slice(0, 20000);
     d.emaCfg = s.emaCfg ? normalizeEmaCfg(s.emaCfg) : null;
     var book = normalizeBook(s.psychology);
@@ -5101,6 +5104,8 @@
   // themselves out. Stored in settings.orbLog (one record per date + session),
   // settings.orbIdeas and settings.orbRules (null = the starter versions).
   var OT_SESSIONS = ["Asia", "London", "NY"];
+  // Sessions shown in the ORB Tester (settings.orbShow); null = all three.
+  function otShown(){ var v = settings.orbShow; return Array.isArray(v) && v.length ? OT_SESSIONS.filter(function(x){ return v.indexOf(x) >= 0; }) : OT_SESSIONS.slice(); }
   var OT_TREND = ["Up", "Down", "Range"];
   var OT_BREAK = ["High", "Low", "None"];
   var OT_NEWS = ["None", "Red folder"];
@@ -5455,7 +5460,8 @@
       $("ot-date-label").textContent = dayLabel(curDate);
       var off = OT_DAYS_OFF[curDate] || (!isWeekday(curDate) ? "Weekend — no sessions" : "");
       $("ot-closed").hidden = !off; $("ot-closed").textContent = off;
-      $("ot-sessions").innerHTML = OT_SESSIONS.map(cardHtml).join("");
+      $("ot-sessions").innerHTML = otShown().map(cardHtml).join("");
+      renderShow();
     }
     function refreshCard(sess){
       var el = view.querySelector('.ot-card[data-s="' + sess + '"]');
@@ -5580,13 +5586,39 @@
       var done = log().filter(function(s){ return otReviewed(s) && !s.live; }).map(function(s){ return s.date; }).sort();
       var d = done.length ? done[done.length - 1] : "2026-01-01";
       // Stay on the last day while it still has sessions to test.
-      var last = done.length ? OT_SESSIONS.filter(function(x){ var s = find(d, x); return !(s && otReviewed(s)); }) : [];
+      var last = done.length ? otShown().filter(function(x){ var s = find(d, x); return !(s && otReviewed(s)); }) : [];
       if(done.length && last.length && !/closed/.test(OT_DAYS_OFF[d] || "")) return d;
       d = shift(d, 1);
       while(/closed/.test(OT_DAYS_OFF[d] || "")) d = shift(d, 1);
       return d;
     }
     $("ot-resume").addEventListener("click", function(){ go(nextToTest()); });
+    var showArmed = false;
+    function renderShow(){
+      var el = $("ot-show"); if(!el) return;
+      var shown = otShown(), hidden = OT_SESSIONS.filter(function(x){ return shown.indexOf(x) < 0; });
+      var nHidden = log().filter(function(x){ return hidden.indexOf(x.session) >= 0; }).length;
+      el.innerHTML = '<span class="label">Sessions I\'m testing</span><div class="bt-chips">' + OT_SESSIONS.map(function(x){
+          var on = shown.indexOf(x) >= 0;
+          return '<button type="button" class="bt-chip' + (on ? " on" : "") + '" aria-pressed="' + on + '" data-show="' + x + '">' + (x === "NY" ? "New York" : x) + "</button>"; }).join("") +
+        (nHidden ? '<button type="button" class="ghost small danger" data-act="purge">' + (showArmed ? "Tap again — deletes " + nHidden + " logged " + hidden.join(" & ") + " session" + (nHidden === 1 ? "" : "s") + " for good" : "Delete my " + hidden.join(" & ") + " logs (" + nHidden + ")") + "</button>" : "") +
+        "</div>";
+    }
+    $("ot-show").addEventListener("click", function(ev){
+      var b = ev.target.closest("button"); if(!b) return;
+      if(b.dataset.show){
+        var cur = otShown(), x = b.dataset.show, i = cur.indexOf(x);
+        if(i >= 0){ if(cur.length === 1) return; cur.splice(i, 1); } else cur.push(x);
+        settings.orbShow = cur.length === OT_SESSIONS.length ? null : cur; showArmed = false; saveSettings(); renderDay(); renderStats(); return;
+      }
+      if(b.dataset.act === "purge"){
+        if(!showArmed){ showArmed = true; renderShow(); return; }
+        showArmed = false;
+        var shown = otShown();
+        settings.orbLog = log().filter(function(x){ return shown.indexOf(x.session) >= 0; });
+        saveSettings(); renderDay(); renderStats(); return;
+      }
+    });
     $("ot-today").addEventListener("click", function(){ go(todayStr()); });
 
     // ----- stats -----
@@ -5724,7 +5756,7 @@
       var days = Object.keys(by).sort().reverse();
       $("ot-days").innerHTML = days.length ? days.slice(0, 40).map(function(d){
         var tot = 0, any = false;
-        var parts = OT_SESSIONS.map(function(x){
+        var parts = otShown().map(function(x){
           var s = by[d].filter(function(y){ return y.session === x; })[0];
           var lab = (x === "NY" ? "NY" : x) + (s && s.live ? " (live)" : "");
           if(!s || !otReviewed(s)) return '<span class="ot-dm">' + lab + " ·</span>";
@@ -5902,7 +5934,7 @@
     d = d && typeof d === "object" ? d : {};
     var tr = function(v){ return ET_TRENDS.indexOf(v) >= 0 ? v : ""; };
     return { id: str(d.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? d.date : todayStr(), live: d.live === true,
-      h4: tr(d.h4), h1: tr(d.h1), m15: tr(d.m15), preNotes: str(d.preNotes).slice(0, 4000), levelsNotes: str(d.levelsNotes).slice(0, 4000),
+      h4: tr(d.h4), h1: tr(d.h1), m30: tr(d.m30), m15: tr(d.m15), preNotes: str(d.preNotes).slice(0, 4000), levelsNotes: str(d.levelsNotes).slice(0, 4000),
       dayNotes: str(d.dayNotes).slice(0, 4000), entries: Array.isArray(d.entries) ? d.entries.slice(0, 30).map(normalizeEmaEntry) : [],
       updatedAt: Number(d.updatedAt) || 0 };
   }
@@ -5915,6 +5947,18 @@
   var ET_SESSIONS = ["Asia", "London", "NY"];
   function emaSession(time){ var m = /^(\d{1,2}):(\d{2})$/.exec(time || ""); if(!m) return ""; var t = +m[1] * 60 + +m[2]; return t < 9 * 60 ? "Asia" : t < 15 * 60 + 30 ? "London" : "NY"; }
   function emaSessionName(s){ return s === "NY" ? "New York" : s; }
+  // Bias from the EMA order on 4H / 1H / 30M / 15M: all four one way = A, three with none against = B, otherwise mixed.
+  function emaBias(d){
+    var tfs = [d.h4, d.h1, d.m30, d.m15], up = 0, dn = 0, set = 0;
+    tfs.forEach(function(v){ if(v){ set++; if(v === "Up") up++; else if(v === "Down") dn++; } });
+    if(!set) return { dir: "", grade: "", text: "" };
+    if(set < 4) return { dir: "", grade: "", text: "Set all 4 timeframes to get the bias" };
+    if(up === 4) return { dir: "Buy", grade: "A", text: "Bias BUY — all 4 timeframes agree (A)" };
+    if(dn === 4) return { dir: "Sell", grade: "A", text: "Bias SELL — all 4 timeframes agree (A)" };
+    if(up === 3 && dn === 0) return { dir: "Buy", grade: "B", text: "Lean BUY — 3 of 4 up, none down (B)" };
+    if(dn === 3 && up === 0) return { dir: "Sell", grade: "B", text: "Lean SELL — 3 of 4 down, none up (B)" };
+    return { dir: "", grade: "C", text: set < 4 ? "Set all 4 timeframes to get the bias" : "Mixed — no clear bias (C: skip or small)" };
+  }
   function emaLegs(e){ return e.legs.filter(function(v){ return v !== null; }); }
   // Basket maths. Legs are sorted worst first (highest buy / lowest sell); leg k closes at TP k,
   // where TP k = average entry + ladder[k] pips. Legs past the TPs hit close where "rest" says.
@@ -5955,7 +5999,8 @@
   }
   function openTradeFromEma(day, e){
     var c = emaCalc(e);
-    var conf = ["EMA Tester" + (day.h4 || day.h1 || day.m15 ? " · trend 4H " + (day.h4 || "?") + " / 1H " + (day.h1 || "?") + " / 15M " + (day.m15 || "?") : ""),
+    var bias = emaBias(day);
+    var conf = ["EMA Tester" + (day.h4 || day.h1 || day.m30 || day.m15 ? " · trend 4H " + (day.h4 || "?") + " / 1H " + (day.h1 || "?") + " / 30M " + (day.m30 || "?") + " / 15M " + (day.m15 || "?") : "") + (bias.text ? " · " + bias.text : ""),
       c.n ? c.n + " positions: " + emaLegs(e).join(", ") + " (avg " + c.avg + ")" : "",
       e.clusterNote ? "EMAs: " + e.clusterNote : "", e.trendNote ? "Trend: " + e.trendNote : "", e.entryNote ? "Entry: " + e.entryNote : "",
       e.slNote ? "SL: " + e.slNote : "", c.tps.length ? "TPs " + c.tps.join(" / ") + (e.tpNote ? " — " + e.tpNote : "") : ""].filter(Boolean).join("\n");
@@ -6104,12 +6149,15 @@
       var d = find(curDate) || normalizeEmaDay({ date: curDate, live: curDate >= todayStr() });
       $("et-day").innerHTML = off ? '<div class="ot-closed">Weekend — no trading</div>' :
         '<div class="ot-card' + (d.live ? " ot-live-card" : "") + '">' +
-          '<div class="ot-head"><div><strong>Asia · London 09:00 · New York 15:30 → close</strong></div>' +
+          '<div class="ot-head"><div><strong>Pre-London 08:40 → New York open 16:30</strong></div>' +
             '<div class="bt-chips"><button type="button" class="bt-chip' + (!d.live ? " on" : "") + '" data-act="mode" data-v="bt">Backtest</button><button type="button" class="bt-chip' + (d.live ? " on" : "") + '" data-act="mode" data-v="live">Live</button></div></div>' +
-          '<div class="ot-row"><span class="label">Pre-London read <span class="hint">— 08:00–09:00, before you trade</span></span>' +
+          '<div class="ot-row"><span class="label">Pre-London read <span class="hint">— from 08:40: how the EMAs look after NY PM and Asia</span></span>' +
             '<div class="et-trend"><span>4H</span><div class="bt-chips">' + chips("h4", ET_TRENDS, d.h4) + '</div></div>' +
             '<div class="et-trend"><span>1H</span><div class="bt-chips">' + chips("h1", ET_TRENDS, d.h1) + '</div></div>' +
+            '<div class="et-trend"><span>30M</span><div class="bt-chips">' + chips("m30", ET_TRENDS, d.m30) + '</div></div>' +
             '<div class="et-trend"><span>15M</span><div class="bt-chips">' + chips("m15", ET_TRENDS, d.m15) + '</div></div>' +
+            '<div class="hint">Up = 25 above 50 above 100 above 200 and price above the 25 · Down = the reverse · anything else = Ranging</div>' +
+            (emaBias(d).text ? '<div class="et-bias et-bias-' + (emaBias(d).grade || "x") + '">' + emaBias(d).text + "</div>" : "") +
             note("preNotes", d.preNotes, "What's the story? Gaps between the EMAs, what Asia did, which side you want to trade", undefined, 2) + "</div>" +
           '<div class="ot-row"><span class="label">EMA levels I\'m watching</span>' + note("levelsNotes", d.levelsNotes, "e.g. 3768 = 15M 200 + 30M 100 + 1H 50 (sell zone); 3741 = 5M 800 + 15M 200 (buy zone)", undefined, 2) + "</div>" +
           '<div class="et-sessions">' + sessionStatus(d) + '<span class="hint">One loss per session, then done for that session.</span></div>' +
@@ -6167,11 +6215,11 @@
         statCard("etNofill", "Limits not filled", String(noFills), "no trade — not in the stats") +
         statCard("etBreak", "Trades after a session loss", String(breaks.length), breaks.length ? "rule breaks: " + fmtR(agg(breaks).tot) : "one loss per session kept");
       function by(f, keys){ return keys.map(function(k){ return [k, t.filter(function(x){ return f(x) === k; })]; }).filter(function(g){ return g[1].length; }); }
-      var trendKey = function(x){ var tr = x.d.h1; if(!tr || !x.e.dir) return "1H trend not set"; return tr === "Ranging" ? "1H ranging" : (tr === "Up") === (x.e.dir === "Buy") ? "With the 1H trend" : "Against the 1H trend"; };
+      var biasKey = function(x){ var b = emaBias(x.d); if(!b.grade || !x.e.dir) return "Bias not set"; if(!b.dir) return "Mixed day (C)"; return b.dir === x.e.dir ? "With the bias (" + b.grade + ")" : "Against the bias"; };
       $("et-breakdowns").innerHTML = t.length ? table("By session", by(function(x){ return emaSessionName(emaSession(x.e.time)) || "No time"; }, ["Asia", "London", "New York", "No time"])) +
         table("By direction", by(function(x){ return x.e.dir || "Not set"; }, ["Buy", "Sell", "Not set"])) +
         table("By entry type", by(function(x){ return x.e.orderType || "Not set"; }, ["Market", "Limits", "Not set"])) +
-        table("With / against the 1H trend", by(trendKey, ["With the 1H trend", "Against the 1H trend", "1H ranging", "1H trend not set"])) : '<div class="hint">No finished trades yet — pick how many positions hit their TP and it shows up here.</div>';
+        table("With / against the day's EMA bias", by(biasKey, ["With the bias (A)", "With the bias (B)", "Mixed day (C)", "Against the bias", "Bias not set"])) : '<div class="hint">No finished trades yet — pick how many positions hit their TP and it shows up here.</div>';
       $("et-days").innerHTML = log().filter(function(d){ return d.entries.some(used) || d.preNotes || d.levelsNotes; }).sort(function(x, y){ return x.date < y.date ? 1 : -1; }).map(function(d){
         var tk = d.entries.filter(function(e){ return !e.missed && done(e); }), rs = tk.map(function(e){ return emaCalc(e).r; }).filter(function(r){ return r !== null; });
         var tot = rs.length ? sum(rs) : null, nm = d.entries.filter(function(e){ return e.missed; }).length;
@@ -6283,7 +6331,7 @@
 
     // ----- CSV: one row per trade or missed setup -----
     $("et-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Backtest or live", "Taken or missed", "Session", "4H trend", "1H trend", "15M trend", "Pre-London read", "EMA levels watched", "Direction", "Time", "Entry type",
+      var head = ["Date", "Day", "Backtest or live", "Taken or missed", "Session", "4H trend", "1H trend", "30M trend", "15M trend", "Bias", "Pre-London read", "EMA levels watched", "Direction", "Time", "Entry type",
         "Positions", "Entry 1", "Entry 2", "Entry 3", "Entry 4", "Entry 5", "Average entry", "SL", "SL pips (worst entry)", "TP ladder", "R if all TPs hit",
         "Result 1", "Result 2", "Result 3", "Result 4", "Result 5", "Positions that hit TP", "Pips", "R",
         "Max pips for", "Max pips against", "EMAs lined up", "Trend / bias", "Entry notes", "SL notes", "TP plan", "Management", "Result notes", "Why missed", "Day notes"];
@@ -6292,7 +6340,7 @@
         var day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(d.date).getDay()];
         d.entries.filter(used).forEach(function(e){
           var c = emaCalc(e);
-          out.push([d.date, day, d.live ? "Live" : "Backtest", e.missed ? "Missed" : "Taken", emaSession(e.time), d.h4, d.h1, d.m15, d.preNotes, d.levelsNotes, e.dir, e.time, e.orderType,
+          out.push([d.date, day, d.live ? "Live" : "Backtest", e.missed ? "Missed" : "Taken", emaSession(e.time), d.h4, d.h1, d.m30, d.m15, emaBias(d).text, d.preNotes, d.levelsNotes, e.dir, e.time, e.orderType,
             c.noFill ? "Not filled" : c.n].concat(e.legs, [c.avg, e.sl, c.slPips, c.tps.join(" / "), c.plannedR],
             e.legOut.map(function(o, k){ return /^\d+$/.test(o) ? "TP +" + o : o === "BE" ? "Net BE" : o === "SL" ? "SL" : o === "X" ? "Exit " + (e.legExit[k] === null ? "?" : e.legExit[k]) : o === "NF" ? "Not filled" : ""; }),
             [c.hit, c.pips, c.r,
