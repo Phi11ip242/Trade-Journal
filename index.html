@@ -295,7 +295,7 @@
       <div class="stats-grid" id="sm-tiles"></div>
       <div class="equity-chart ot-chart field-gap" id="sm-chart"></div>
       <div class="bt-breakdowns field-gap" id="sm-breakdowns"></div>
-      <div class="form-actions field-gap"><button type="button" class="ghost small" id="sm-csv">Download CSV</button></div>
+      <div class="form-actions field-gap"><button type="button" class="ghost small" id="sm-csv">Download CSV</button><button type="button" class="ghost small danger" id="sm-clear-all" hidden></button></div>
     </div>
 
     <div class="panel">
@@ -424,6 +424,10 @@
       </div>
       <div class="form-error field-gap" id="cf-error" hidden></div>
       <div class="mini-scroll field-gap"><table class="mini-table flow-table" id="cf-table"></table></div>
+
+      <h2 class="panel-title field-gap pairs-title">Tabs</h2>
+      <div class="hint">Hide tabs you're not working on right now. Nothing in them is deleted — tap a tab to show or hide it.</div>
+      <div class="bt-chips field-gap" id="s-tabs"></div>
 
       <h2 class="panel-title field-gap pairs-title">Pairs</h2>
       <div class="pair-rows" id="s-pairs"></div>
