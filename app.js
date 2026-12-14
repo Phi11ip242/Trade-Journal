@@ -265,6 +265,7 @@
       orbRules: null,                     // ORB Tester rules; null = ORB rules v1
       emaLog: [],                         // EMA Tester: one record per day (London open to New York close)
       orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
+      hiddenTabs: HIDE_TABS_DEFAULT.slice(), // tabs hidden from the tab bar (Settings → Tabs)
       emaNotes: "",                       // EMA Tester: free notes / rules in progress
       emaCfg: null                        // EMA Tester: TP ladder + default SL; null = 50/100/150/200/200, 100 pips
     };
@@ -289,6 +290,12 @@
     }
     return out;
   }
+
+  // Tabs that can be hidden while focusing on one thing (Settings → Tabs).
+  // Hidden on 14 Dec 2026 to focus on the SMC backtest; nothing is deleted.
+  var HIDEABLE_TABS = [["orb", "ORB Tester"], ["ema", "EMA Tester"], ["review", "Day Review"]];
+  var HIDE_TABS_DEFAULT = ["orb", "ema", "review"];
+  var SM_START = "2026-07-01";   // SMC backtest starts here (fresh start, 14 Dec 2026)
 
   var SETTINGS_KEYS = ["startingDeposit", "depositsWithdrawals", "riskOwnPremium", "riskGrindInst", "defaultStop", "maxDrawdown",
     "splitStopsPremium", "splitStopsGrind", "pairs", "cashFlows", "sizing", "accounts", "psychology", "psychReadAt", "backtests", "btStories", "btSessions", "preCheck", "reviewRules", "dayReviews"];
@@ -931,6 +938,7 @@
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
+    d.hiddenTabs = Array.isArray(s.hiddenTabs) ? s.hiddenTabs.filter(function(x){ return HIDEABLE_TABS.some(function(t){ return t[0] === x; }); }) : HIDE_TABS_DEFAULT.slice();
     d.orbShow = Array.isArray(s.orbShow) ? s.orbShow.filter(function(x){ return ["Asia", "London", "NY"].indexOf(x) >= 0; }) : null;
     if(d.orbShow && !d.orbShow.length) d.orbShow = null;
     d.emaNotes = str(s.emaNotes).slice(0, 20000);
@@ -2028,7 +2036,13 @@
     if(renderers[v]) renderers[v]();
   });
 
+  function applyHiddenTabs(){
+    var hid = settings.hiddenTabs || [];
+    tabButtons.forEach(function(btn){ btn.hidden = hid.indexOf(btn.dataset.view) !== -1; });
+  }
   function showView(name){
+    applyHiddenTabs();
+    if((settings.hiddenTabs || []).indexOf(name) !== -1) name = "list";
     renderAcctSwitch();
     tabButtons.forEach(function(btn){
       var active = btn.dataset.view === name;
@@ -2395,13 +2409,29 @@
     $("sm-date").addEventListener("change", function(){ go($("sm-date").value); });
     function nextToTest(){
       var done = log().filter(smReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : SM_SESSIONS.indexOf(a.session) - SM_SESSIONS.indexOf(b.session); });
-      if(!done.length) return { date: "2026-01-02", sess: "Asia" };
+      if(!done.length) return { date: SM_START, sess: "Asia" };
       var last = done[done.length - 1], i = SM_SESSIONS.indexOf(last.session);
       if(i < 2) return { date: last.date, sess: SM_SESSIONS[i + 1] };
       var d = shift(last.date, 1); while(closed(d)) d = shift(d, 1);
       return { date: d, sess: "Asia" };
     }
     $("sm-resume").addEventListener("click", function(){ var n = nextToTest(); go(n.date, n.sess); });
+
+    // Clear every SMC backtest (two taps). Download a backup first.
+    var clearAllArmed = false;
+    function renderClearAll(){
+      var b = $("sm-clear-all"); if(!b) return;
+      var n = log().length;
+      b.hidden = !n;
+      b.textContent = clearAllArmed ? "Tap again — this deletes all " + n + " session" + (n === 1 ? "" : "s") + " for good" : "Clear all SMC backtests (" + n + ")";
+    }
+    if($("sm-clear-all")) $("sm-clear-all").addEventListener("click", function(){
+      if(!clearAllArmed){ clearAllArmed = true; renderClearAll(); return; }
+      clearAllArmed = false;
+      settings.smcLog = []; saveSettings();
+      var n = nextToTest(); curDate = n.date; curSess = n.sess; armed = "";
+      renderDay(); renderStats();
+    });
 
     // ----- stats -----
     function tradeRows(){
@@ -2453,7 +2483,7 @@
     function timeBucket(rel){ return rel === null ? "" : rel < 0 ? "Before the open" : rel < 30 ? "0–30 min" : rel < 60 ? "30–60 min" : rel < 120 ? "1–2 hours" : rel <= 180 ? "2–3 hours" : "After the cut"; }
     function renderStats(){
       clearTimeout(statsTimer);
-      renderDays(); updateBadge();
+      renderDays(); updateBadge(); renderClearAll();
       $("sm-filter").innerHTML = [["", "All"], ["Asia", "Asia"], ["London", "London"], ["NY", "New York"]].map(function(x){
         return '<button type="button" class="bt-chip' + (filter === x[0] ? " on" : "") + '" data-f="' + x[0] + '">' + x[1] + "</button>";
       }).join("");
@@ -2557,7 +2587,7 @@
         return '<button type="button" class="rv-li ot-li' + (d === curDate ? " on" : "") + '" data-d="' + d + '"><span>' + dayLabel(d) + "</span>" +
           '<span class="ot-dparts">' + parts + '</span><span class="rv-li-pl ' + (any ? rCls(tot) : "") + '">' + (any ? fmtR(tot) : "—") + "</span></button>";
       }).join("") + (days.length > 40 ? '<div class="hint">Showing the latest 40 days.</div>' : "") :
-        '<div class="hint">No sessions tested yet. Tap <strong>Next session to test</strong> to start from 2 January 2026.</div>';
+        '<div class="hint">No sessions tested yet. Tap <strong>Next session to test</strong> to start from 1 July 2026.</div>';
     }
     $("sm-days").addEventListener("click", function(ev){
       var b = ev.target.closest("button[data-d]"); if(b){ go(b.dataset.d); view.scrollIntoView({ behavior: "smooth" }); }
@@ -4376,9 +4406,31 @@
     renderAccountRows();
     renderPairRows();
     renderFlows();
+    renderTabChips();
     renderSizingOutputs();
   }
   renderers.sizing = renderSizing;
+
+  // ---- Settings → Tabs: show / hide tabs ----
+  function renderTabChips(){
+    var el = document.getElementById("s-tabs"); if(!el) return;
+    var hid = settings.hiddenTabs || [];
+    el.innerHTML = HIDEABLE_TABS.map(function(t){
+      var shown = hid.indexOf(t[0]) === -1;
+      return '<button type="button" class="bt-chip' + (shown ? " on" : "") + '" aria-pressed="' + shown + '" data-tab="' + t[0] + '">' +
+        escapeHtml(t[1]) + (shown ? " · shown" : " · hidden") + "</button>";
+    }).join("");
+  }
+  (function(){
+    var el = document.getElementById("s-tabs"); if(!el) return;
+    el.addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-tab]"); if(!b) return;
+      var hid = (settings.hiddenTabs || []).slice(), i = hid.indexOf(b.dataset.tab);
+      if(i === -1) hid.push(b.dataset.tab); else hid.splice(i, 1);
+      settings.hiddenTabs = hid; saveSettings();
+      applyHiddenTabs(); renderTabChips();
+    });
+  })();
 
   // ---- deposits / withdrawals ledger ----
   var elCfAccount = document.getElementById("cf-account");
