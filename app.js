@@ -120,13 +120,18 @@
     inst: 20,           // IT / Thomas risk %
     layer: 25,          // pips between layered entries (Own, Premium, IT): 20–25
     grindLiveStop: 120, // Grind live stop from the worst entry: usually 120, sometimes 130–150
-    instStop: 100,      // IT stop from the first entry (he uses 30–100)
+    instStop: 100,      // (old) IT stop setting — Thomas now uses the fixed SIGNAL_STOP
+    linaStop: 100,      // Lina's stop: 100, 150, 200 or 250 pips
   };
   var SIZING_RISK_KEYS = ["own", "brother", "premium", "grindLive", "grindSignal", "inst", "lina"];
   var SIZING_LIMITS = {
     own: [0.1, 30], brother: [0.1, 20], premium: [0.1, 20], grindLive: [0.1, 20], grindSignal: [0.1, 20], inst: [0.1, 20], lina: [0.1, 20],
-    layer: [20, 25], grindLiveStop: [100, 150], instStop: [10, 100]
+    layer: [20, 25], grindLiveStop: [100, 150], instStop: [10, 100], linaStop: [100, 250]
   };
+  var LINA_STOPS = [100, 150, 200, 250];
+  // Premium and Thomas: one hard 110-pip stop (their SL plus a 10-pip
+  // buffer), lots sized so that stop loses exactly the set risk.
+  var SIGNAL_STOP = 110;
   var OWN_PREM_STOP = 100;          // Own Trade and Premium: 100-pip max stop from the first entry
   var GRIND_SIGNAL_STOP = 130;      // Grind Room signal: Aaron's SL is ~120 from NOW; sized on 130 so a fill a few pips off stays inside the risk
   var GRIND_LIVE_LEGS = 8, GRIND_SIGNAL_LEGS = 5, GRIND_LAYER = 10;
@@ -1126,7 +1131,8 @@
   function planStopPips(source, settings){
     var sz = settings.sizing || SIZING_DEFAULTS;
     if(source === "Aaron") return GRIND_SIGNAL_STOP;
-    if(source === "Thomas") return sz.instStop;
+    if(source === "Premium" || source === "Thomas") return SIGNAL_STOP;
+    if(source === "Lina") return sz.linaStop || 100;
     return OWN_PREM_STOP;
   }
 
@@ -1292,17 +1298,15 @@
       pl.legs.forEach(function(l, i){ l.tp = tps[i]; l.together = true; });
       return pl;
     }
-    var instThree = sz.instStop - 2 * L >= LAST_LEG_MIN_STOP;
+    var linaStop = sz.linaStop || 100;
     return {
       own: { risk: sz.own, single: single(OWN_PREM_STOP, sz.own), three: three(OWN_PREM_STOP, sz.own) },
       brother: { risk: sz.brother, single: single(OWN_PREM_STOP, sz.brother), three: three(OWN_PREM_STOP, sz.brother) },
-      premium: { risk: sz.premium, single: single(OWN_PREM_STOP, sz.premium), three: three(OWN_PREM_STOP, sz.premium) },
+      premium: { risk: sz.premium, stop: SIGNAL_STOP, single: single(SIGNAL_STOP, sz.premium), three: three(SIGNAL_STOP, sz.premium) },
       grindLive: { risk: sz.grindLive, stop: sz.grindLiveStop, plan: ladder(sz.grindLiveStop, GRIND_LIVE_LEGS, sz.grindLive) },
       grindSignal: { risk: sz.grindSignal, stop: GRIND_SIGNAL_STOP, plan: together(GRIND_SIGNAL_STOP, GRIND_SIGNAL_TPS, sz.grindSignal) },
-      lina: { risk: sz.lina, single: single(OWN_PREM_STOP, sz.lina), three: three(OWN_PREM_STOP, sz.lina) },
-      inst: { risk: sz.inst, stop: sz.instStop, single: single(sz.instStop, sz.inst),
-        three: instThree ? three(sz.instStop, sz.inst) : null,
-        minThreeStop: 2 * L + LAST_LEG_MIN_STOP }
+      lina: { risk: sz.lina, stop: linaStop, single: single(linaStop, sz.lina), three: three(linaStop, sz.lina) },
+      inst: { risk: sz.inst, stop: SIGNAL_STOP, single: single(SIGNAL_STOP, sz.inst), three: three(SIGNAL_STOP, sz.inst) }
     };
   }
 
@@ -3118,7 +3122,7 @@
         draft.source === "Premium" ? "3 entries: " + fmtLots(plans.premium.three.lots) + " each" :
         draft.source === "Lina" ? "3 entries: " + fmtLots(plans.lina.three.lots) + " each" :
         draft.source === "Aaron" ? "signal 5 together: " + fmtLots(plans.grindSignal.plan.lots) + " each · live 8 legs: " + fmtLots(plans.grindLive.plan.lots) + " each" :
-        draft.source === "Thomas" && plans.inst.three ? "3 entries: " + fmtLots(plans.inst.three.lots) + " each" : "";
+        draft.source === "Thomas" ? "3 entries: " + fmtLots(plans.inst.three.lots) + " each" : "";
       elSizeHint.innerHTML =
         "1 entry: <strong>" + (size ? fmtLots(size.lots) + " lots · " + escapeHtml(fmtUsd(size.risk)) + " risk" : "—") + "</strong> " +
         "(" + riskPct + "% of " + (multiAccount() ? escapeHtml(accountName(formAcc)) + "'s " : "") + escapeHtml(fmtUsd(prot.sizingBalance)) + " at " + calc.stopDistance.toFixed(1) + " pips" +
@@ -4090,8 +4094,8 @@
     document.getElementById("partials-cards").innerHTML =
       partialsCard("Own — 1 entry", p.own.single.lots, usd, "") +
       partialsCard("Own — 3 entries, per leg", p.own.three.lots, usd, "Do this on each of the 3 legs.") +
-      partialsCard("Premium — 1 entry", p.premium.single.lots, usd, "") +
-      partialsCard("Premium — 3 entries, per leg", p.premium.three.lots, usd, "Do this on each of the 3 legs.");
+      partialsCard("Premium — 1 entry (110-pip SL)", p.premium.single.lots, usd, "") +
+      partialsCard("Thomas — 1 entry (110-pip SL)", p.inst.single.lots, usd, "");
   }
 
   function planBlock(title, plan, note, tag){
@@ -4143,6 +4147,8 @@
 
     var layerNote = "Layered toward the stop every " + L + " pips inside a 50-pip zone; the last entry stays " +
       (OWN_PREM_STOP - 2 * L) + " pips from the stop.";
+    var sigLayerNote = "Only if you split: layered every " + L + " pips; the last entry stays " +
+      (SIGNAL_STOP - 2 * L) + " pips from the stop.";
 
     elPlanCards.innerHTML =
       planCard("own", "Own trades", p.own.risk,
@@ -4156,9 +4162,9 @@
         planBlock("3 entries", p.brother.three, layerNote)) +
 
       planCard("premium", "Premium (Nick)", p.premium.risk,
-        "Same as own trades — 100-pip max stop — but up to 20%. Splitting is preferred.",
-        planBlock("3 entries", p.premium.three, layerNote, "preferred") +
-        planBlock("1 entry", p.premium.single, "Stop 100 pips.")) +
+        "Hard SL " + SIGNAL_STOP + " pips from the entry (their SL plus a 10-pip buffer). One position, sized so that SL loses exactly this risk. Follow their partials and BE as sent.",
+        planBlock("1 entry", p.premium.single, "Stop " + SIGNAL_STOP + " pips.", "the rule") +
+        planBlock("3 entries", p.premium.three, sigLayerNote)) +
 
       planCard("grindSignal", "Aaron — signal", p.grindSignal.risk,
         "All " + GRIND_SIGNAL_LEGS + " positions together: at NOW if price is already inside his zone, otherwise limits at the zone edge closest to price (never chase past it). Sized on a " + GRIND_SIGNAL_STOP + "-pip stop (his SL is about 120 — the extra 10 covers a fill a few pips off), each position its own TP. Leave unfilled limits until he closes the trade; BE when he calls it. Signals only — live (Zoom) stays as below.",
@@ -4172,17 +4178,17 @@
         }).join("") + "</div>") +
 
       planCard("lina", "Lina", p.lina.risk,
-        "Support &amp; resistance trader — new, so 5% (Callisto's Grind Room guideline) until we know her style. Sized on a 100-pip stop; Log Trade sizes from her real stop.",
-        planBlock("1 entry", p.lina.single, "Stop 100 pips.") +
-        planBlock("3 entries", p.lina.three, layerNote)) +
+        "Support &amp; resistance trader. Pick her stop for this trade — the lots change so that stop still loses exactly this risk.",
+        planBlock("1 entry · " + p.lina.stop + "-pip stop", p.lina.single, "") +
+        planBlock("3 entries", p.lina.three, "Layered toward the stop every " + L + " pips; the last entry stays " + (p.lina.stop - 2 * L) + " pips from the stop."),
+        '<div class="seg plan-seg" role="group" aria-label="Lina stop">' + LINA_STOPS.map(function(v){
+          return '<button type="button" data-lina-stop="' + v + '" class="' + (p.lina.stop === v ? "on" : "") + '">' + v + " pips</button>";
+        }).join("") + "</div>") +
 
       planCard("inst", "Thomas", p.inst.risk,
-        "Stop varies (30–100 pips) and he uses a 50-pip zone. Set today's stop: a tight stop = 1 entry; from " +
-          p.inst.minThreeStop + " pips you can layer 3 entries " + L + " pips apart.",
-        (p.inst.three ? planBlock("3 entries", p.inst.three, "Layered every " + L + " pips; last entry " + (p.inst.stop - 2 * L) + " pips from the stop.") : "") +
-        planBlock("1 entry", p.inst.single, p.inst.three ? "" : "Stop is too tight to layer — take 1 entry."),
-        '<div class="field plan-inst-stop"><label for="sz-instStop">Today\'s stop from the first entry (pips, max 100)</label>' +
-          '<input type="number" step="any" inputmode="decimal" id="sz-instStop" data-sizing-inline="instStop" value="' + p.inst.stop + '"></div>');
+        "Hard SL " + SIGNAL_STOP + " pips from the entry, same as Premium. One position, sized so that SL loses exactly this risk.",
+        planBlock("1 entry", p.inst.single, "Stop " + SIGNAL_STOP + " pips.", "the rule") +
+        planBlock("3 entries", p.inst.three, sigLayerNote));
 
     renderPartials(p, usd);
   }
@@ -4202,7 +4208,8 @@
     grindSignal: "Signal risk must be between 0.1% and 20%.",
     inst: "Signal risk must be between 0.1% and 20%.",
     layer: "The layer gap must be 20–25 pips (3 entries in a 50-pip zone).",
-    instStop: "IT stop must be 10–100 pips."
+    instStop: "IT stop must be 10–100 pips.",
+    linaStop: "Lina's stop must be 100, 150, 200 or 250 pips."
   };
   function setSizing(key, value){
     var n = num(value);
@@ -4223,6 +4230,8 @@
     });
   });
   elPlanCards.addEventListener("click", function(ev){
+    var ls = ev.target.closest("button[data-lina-stop]");
+    if(ls){ if(setSizing("linaStop", ls.dataset.linaStop)) renderSizingOutputs(); return; }
     var b = ev.target.closest("button[data-live-stop]");
     if(!b) return;
     if(setSizing("grindLiveStop", b.dataset.liveStop)) renderSizingOutputs();
