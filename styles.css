@@ -1399,3 +1399,8 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .et-bias-B{ background: rgba(234,179,8,.15); color: #facc15; }
 .et-bias-C, .et-bias-x{ background: rgba(148,163,184,.15); color: #cbd5e1; }
 #ot-show{ margin: 6px 0 10px; }
+
+/* EMA order typed per timeframe (ORB + EMA testers) */
+.ema-order{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.ema-order input{ flex: 1 1 180px; min-width: 0; }
+.ema-order-read{ font-weight: 700; font-size: 13px; color: var(--muted, #94a3b8); white-space: nowrap; }
