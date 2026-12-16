@@ -5270,7 +5270,8 @@
     return { id: str(s.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : "", session: otPick(OT_SESSIONS, s.session),
       high: num(s.high), low: num(s.low), trend: otPick(OT_TREND, s.trend),
       // Pre-open bias from the EMA order (25/50/100/200) on each timeframe — same read as the EMA Tester.
-      h4: otPick(OT_BIAS_TF, s.h4), h1: otPick(OT_BIAS_TF, s.h1), m30: otPick(OT_BIAS_TF, s.m30), m15: otPick(OT_BIAS_TF, s.m15), firstBreak: otPick(OT_BREAK, s.firstBreak), news: otPick(OT_NEWS, s.news),
+      h4: otPick(OT_BIAS_TF, s.h4), h1: otPick(OT_BIAS_TF, s.h1), m30: otPick(OT_BIAS_TF, s.m30), m15: otPick(OT_BIAS_TF, s.m15),
+      h4o: str(s.h4o).slice(0, 40), h1o: str(s.h1o).slice(0, 40), m30o: str(s.m30o).slice(0, 40), m15o: str(s.m15o).slice(0, 40), firstBreak: otPick(OT_BREAK, s.firstBreak), news: otPick(OT_NEWS, s.news),
       inRange: otPick(OT_INRANGE, s.inRange), held: otPick(OT_HELD, s.held), breakTime: str(s.breakTime).slice(0, 5), failTime: str(s.failTime).slice(0, 5),
       noSetup: s.noSetup === true, reason: otPick(OT_REASONS, s.reason),
       entries: Array.isArray(s.entries) ? s.entries.map(normalizeOrbEntry) : [],
@@ -5434,7 +5435,7 @@
           '<button type="button" class="bt-chip' + (!s.live ? " on" : "") + '" data-act="mode" data-v="bt">Backtest (replay)</button>' +
           '<button type="button" class="bt-chip ot-live-chip' + (s.live ? " on" : "") + '" data-act="mode" data-v="live">Live</button></div></div>' +
         '<div class="ot-step">0 · Bias before the open <span class="hint">(EMA 25/50/100/200 order: Up = 25&gt;50&gt;100&gt;200 with price above the 25; Down = the reverse)</span></div>' +
-        OT_BIAS_KEYS.map(function(k){ return '<div class="ot-row"><span class="label">' + k[1] + '</span><div class="bt-chips">' + chips(k[0], OT_BIAS_TF, s[k[0]]) + "</div></div>"; }).join("") +
+        OT_BIAS_KEYS.map(function(k){ return emaOrderRow(k[0], k[1], s[k[0] + "o"], chips(k[0], OT_BIAS_TF, s[k[0]])); }).join("") +
         '<div class="ot-row ot-bias" data-calc="bias">' + biasText(s) + "</div>" +
         '<div class="ot-step">1 · The box <span class="hint">(first 15-min candle, wicks included)</span></div>' +
         '<div class="ot-box">' +
@@ -5643,6 +5644,7 @@
       }
       var k = t.dataset.k; if(!k) return;
       var card = t.closest(".ot-card"), sess = card.dataset.s, s = rec(sess);
+      if(EMA_ORDER_KEYS[k]){ emaOrderApply(s, k, t.value, card, biasText); touch(s); statsSoon(); return; }
       var val = NUM_KEYS[k] ? num(t.value.replace(",", ".")) : t.value;
       if(t.dataset.e !== undefined){
         var e = entryAt(s, +t.dataset.e);
@@ -5954,14 +5956,14 @@
 
     // ----- CSV (one row per entry, plus no-setup sessions) -----
     $("ot-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at", "4H", "1H", "30M", "15M", "Bias",
+      var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at", "4H", "1H", "30M", "15M", "Bias", "4H order", "1H order", "30M order", "15M order",
         "Result", "No-setup reason", "Grade", "Setup", "Setup notes", "Entry trigger", "Trigger notes", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "SL notes", "Target", "Target notes", "Exit (if closed early)", "SL moves", "Last SL",
         "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Result notes", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
-        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime, s.h4, s.h1, s.m30, s.m15, c0.biasLabel];
+        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime, s.h4, s.h1, s.m30, s.m15, c0.biasLabel, s.h4o, s.h1o, s.m30o, s.m15o];
         var tail = [s.dayType, s.notes];
         if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(26).fill(""), tail));
         var n = 0;
@@ -6042,7 +6044,8 @@
     d = d && typeof d === "object" ? d : {};
     var tr = function(v){ return ET_TRENDS.indexOf(v) >= 0 ? v : ""; };
     return { id: str(d.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? d.date : todayStr(), live: d.live === true,
-      h4: tr(d.h4), h1: tr(d.h1), m30: tr(d.m30), m15: tr(d.m15), preNotes: str(d.preNotes).slice(0, 4000), levelsNotes: str(d.levelsNotes).slice(0, 4000),
+      h4: tr(d.h4), h1: tr(d.h1), m30: tr(d.m30), m15: tr(d.m15),
+      h4o: str(d.h4o).slice(0, 40), h1o: str(d.h1o).slice(0, 40), m30o: str(d.m30o).slice(0, 40), m15o: str(d.m15o).slice(0, 40), preNotes: str(d.preNotes).slice(0, 4000), levelsNotes: str(d.levelsNotes).slice(0, 4000),
       dayNotes: str(d.dayNotes).slice(0, 4000), entries: Array.isArray(d.entries) ? d.entries.slice(0, 30).map(normalizeEmaEntry) : [],
       updatedAt: Number(d.updatedAt) || 0 };
   }
@@ -6056,6 +6059,44 @@
   function emaSession(time){ var m = /^(\d{1,2}):(\d{2})$/.exec(time || ""); if(!m) return ""; var t = +m[1] * 60 + +m[2]; return t < 9 * 60 ? "Asia" : t < 15 * 60 + 30 ? "London" : "NY"; }
   function emaSessionName(s){ return s === "NY" ? "New York" : s; }
   // Bias from the EMA order on 4H / 1H / 30M / 15M: all four one way = A, three with none against = B, otherwise mixed.
+  // EMA order typed top to bottom as it sits on the chart, e.g. "25 50 100 200"
+  // (P = price, optional). Every pair of EMAs is checked: the faster one above
+  // the slower one counts +1, below counts -1; score = total / 6, from +1 to -1.
+  // Up = perfect 25 > 50 > 100 > 200 (and price above the 25 if P is typed),
+  // Down = the exact reverse (price below the 25), anything else = Ranging.
+  var EMA_ORDER_KEYS = { h4o: "h4", h1o: "h1", m30o: "m30", m15o: "m15" };
+  function emaOrderRead(text){
+    var toks = (str(text).toUpperCase().match(/P(RICE)?|\d+/g) || []).map(function(t){ return t.charAt(0) === "P" ? "P" : String(+t); });
+    if(!toks.length) return { trend: "", score: null, text: "" };
+    var emas = toks.filter(function(t){ return t !== "P"; });
+    var ok = emas.length === 4 && ["25", "50", "100", "200"].every(function(x){ return emas.indexOf(x) >= 0; });
+    if(!ok) return { trend: "", score: null, text: "List all 4 — 25 50 100 200 — top to bottom" };
+    var sc = 0;
+    for(var i = 0; i < 4; i++) for(var j = i + 1; j < 4; j++) sc += +emas[i] < +emas[j] ? 1 : -1;
+    var score = Math.round(sc / 6 * 100) / 100, pi = toks.indexOf("P"), i25 = toks.indexOf("25");
+    var trend = score === 1 && (pi < 0 || pi < i25) ? "Up" : score === -1 && (pi < 0 || pi > i25) ? "Down" : "Ranging";
+    var why = score === 1 && trend === "Ranging" ? " — price under the 25" : score === -1 && trend === "Ranging" ? " — price above the 25" : "";
+    return { trend: trend, score: score, text: trend + " (" + (score > 0 ? "+" : "") + score.toFixed(2) + ")" + why };
+  }
+  // One timeframe row: the typed order, what it reads as, and the Up/Down/Ranging chips (still tappable).
+  function emaOrderRow(k, label, order, chipsHtml, rowCls){
+    var rd = emaOrderRead(order);
+    return '<div class="' + (rowCls || "ot-row") + ' ema-order-row"><span class="label">' + label + "</span>" +
+      '<div class="ema-order"><input type="text" inputmode="text" autocomplete="off" data-k="' + k + 'o" value="' + escapeHtml(order || "") + '" placeholder="EMAs top to bottom, e.g. 25 50 100 200">' +
+      '<span class="ema-order-read" data-oread="' + k + 'o">' + escapeHtml(rd.text) + "</span></div>" +
+      '<div class="bt-chips">' + chipsHtml + "</div></div>";
+  }
+  // Apply a typed order without re-rendering (so typing isn't interrupted).
+  function emaOrderApply(rec, k, val, root, biasHtml){
+    var tf = EMA_ORDER_KEYS[k]; if(!tf) return false;
+    rec[k] = str(val).slice(0, 40);
+    var rd = emaOrderRead(val);
+    if(rd.trend) rec[tf] = rd.trend;
+    var span = root.querySelector('[data-oread="' + k + '"]'); if(span) span.textContent = rd.text;
+    root.querySelectorAll('button[data-g="' + tf + '"]').forEach(function(b){ var on = b.dataset.v === rec[tf]; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+    var bx = root.querySelector('[data-calc="bias"]'); if(bx) bx.innerHTML = biasHtml(rec);
+    return true;
+  }
   function emaBias(d){
     var tfs = [d.h4, d.h1, d.m30, d.m15], up = 0, dn = 0, set = 0;
     tfs.forEach(function(v){ if(v){ set++; if(v === "Up") up++; else if(v === "Down") dn++; } });
@@ -6155,6 +6196,7 @@
     function note(k, val, ph, e, rows){
       return '<textarea class="ot-note" data-k="' + k + '"' + (e === undefined ? "" : ' data-e="' + e + '"') + ' rows="' + (rows || 1) + '" placeholder="' + escapeHtml(ph) + '">' + escapeHtml(val || "") + "</textarea>";
     }
+    function etBiasHtml(d){ var b = emaBias(d); return b.text ? '<div class="et-bias et-bias-' + (b.grade || "x") + '">' + b.text + "</div>" : ""; }
     function used(e){ return !!(e.dir || e.time || emaLegs(e).length || e.hits !== null || ET_NOTE_KEYS.some(function(k){ return e[k]; })); }
     function done(e){ var c = emaCalc(e); return c.r !== null; }
 
@@ -6260,12 +6302,9 @@
           '<div class="ot-head"><div><strong>Pre-London 08:40 → New York open 16:30</strong></div>' +
             '<div class="bt-chips"><button type="button" class="bt-chip' + (!d.live ? " on" : "") + '" data-act="mode" data-v="bt">Backtest</button><button type="button" class="bt-chip' + (d.live ? " on" : "") + '" data-act="mode" data-v="live">Live</button></div></div>' +
           '<div class="ot-row"><span class="label">Pre-London read <span class="hint">— from 08:40: how the EMAs look after NY PM and Asia</span></span>' +
-            '<div class="et-trend"><span>4H</span><div class="bt-chips">' + chips("h4", ET_TRENDS, d.h4) + '</div></div>' +
-            '<div class="et-trend"><span>1H</span><div class="bt-chips">' + chips("h1", ET_TRENDS, d.h1) + '</div></div>' +
-            '<div class="et-trend"><span>30M</span><div class="bt-chips">' + chips("m30", ET_TRENDS, d.m30) + '</div></div>' +
-            '<div class="et-trend"><span>15M</span><div class="bt-chips">' + chips("m15", ET_TRENDS, d.m15) + '</div></div>' +
-            '<div class="hint">Up = 25 above 50 above 100 above 200 and price above the 25 · Down = the reverse · anything else = Ranging</div>' +
-            (emaBias(d).text ? '<div class="et-bias et-bias-' + (emaBias(d).grade || "x") + '">' + emaBias(d).text + "</div>" : "") +
+            [["h4", "4H"], ["h1", "1H"], ["m30", "30M"], ["m15", "15M"]].map(function(k){ return emaOrderRow(k[0], k[1], d[k[0] + "o"], chips(k[0], ET_TRENDS, d[k[0]]), "et-trend"); }).join("") +
+            '<div class="hint">Type the EMAs top to bottom as they sit on the chart (add P for price). Up = 25 above 50 above 100 above 200 and price above the 25 · Down = the reverse · anything else = Ranging. The number is the score: +1 fully up, −1 fully down.</div>' +
+            '<div data-calc="bias">' + etBiasHtml(d) + "</div>" +
             note("preNotes", d.preNotes, "What's the story? Gaps between the EMAs, what Asia did, which side you want to trade", undefined, 2) + "</div>" +
           '<div class="ot-row"><span class="label">EMA levels I\'m watching</span>' + note("levelsNotes", d.levelsNotes, "e.g. 3768 = 15M 200 + 30M 100 + 1H 50 (sell zone); 3741 = 5M 800 + 15M 200 (buy zone)", undefined, 2) + "</div>" +
           '<div class="et-sessions">' + sessionStatus(d) + '<span class="hint">One loss per session, then done for that session.</span></div>' +
@@ -6404,6 +6443,7 @@
     var NUMS = { sl: 1, exit: 1, maxFor: 1, maxAgainst: 1, leg: 1, lx: 1 };
     $("et-day").addEventListener("input", function(ev){
       var tg = ev.target, k = tg.dataset.k; if(!k) return;
+      if(EMA_ORDER_KEYS[k]){ var dd = rec(); emaOrderApply(dd, k, tg.value, $("et-day"), etBiasHtml); touch(dd); statsSoon(); return; }
       var d = rec(), val = NUMS[k] ? num(tg.value.replace(",", ".")) : tg.value;
       if(tg.dataset.e !== undefined){
         var e = entryAt(d, +tg.dataset.e);
