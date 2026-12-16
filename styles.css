@@ -1404,3 +1404,8 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .ema-order{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
 .ema-order input{ flex: 1 1 180px; min-width: 0; }
 .ema-order-read{ font-weight: 700; font-size: 13px; color: var(--muted, #94a3b8); white-space: nowrap; }
+
+/* ORB: SMT at the break */
+.ot-smt-line{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+.ot-smt-line > span{ min-width: 150px; font-size: 13px; color: var(--muted, #94a3b8); }
+.ot-smt-read{ margin-top: 6px; font-size: 14px; }
