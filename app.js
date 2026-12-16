@@ -5258,7 +5258,7 @@
   function normalizeOrbEntry(e){
     e = e && typeof e === "object" ? e : {};
     var hits = num(e.hits);
-    return { id: str(e.id) || makeId(), dir: otPick(DIRECTIONS, e.dir), setup: otPick(OT_SETUPS, e.setup), tf: otPick(OT_TF, e.tf),
+    return { id: str(e.id) || makeId(), dir: otPick(DIRECTIONS, e.dir), setup: otPick(OT_SETUPS, e.setup), tf: e.tf === undefined ? "5M" : otPick(OT_TF, e.tf),   // new entries: the 5M close is the entry
       // 5 positions (ladder) by default for new entries; older single-position entries with a result stay single.
       ladder: e.ladder === undefined ? !e.result : e.ladder === true,
       xauBreak: otPick(OT_SMT_SIDE, e.xauBreak), xagBreak: otPick(OT_SMT_YN, e.xagBreak), eurBreak: otPick(OT_SMT_YN, e.eurBreak),
