@@ -942,6 +942,17 @@
     d.dayReviews = normalizeDayReviews(s.dayReviews);
     d.smcLog = normalizeSmcLog(s.smcLog);
     d.orbLog = normalizeOrbLog(s.orbLog);
+    // One-time fix (16 Dec 2026): ORB entries are taken on the 5M body close; earlier ones were logged as 1M
+    // at the 1M candle before the close (e.g. 15:49). Move them to 5M at the close time (15:50). Prices unchanged.
+    if(!(Number(s.orbTfV) >= 1)){
+      d.orbLog.forEach(function(x){ x.entries.forEach(function(e){
+        if(e.tf !== "1M") return;
+        e.tf = "5M";
+        var m = /^(\d{2}):(\d{2})$/.exec(e.time || "");
+        if(m && +m[2] % 5 === 4){ var t = (+m[1] * 60 + +m[2] + 1) % 1440; e.time = (t < 600 ? "0" : "") + Math.floor(t / 60) + ":" + (t % 60 < 10 ? "0" : "") + (t % 60); }
+      }); });
+    }
+    d.orbTfV = 1;
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
