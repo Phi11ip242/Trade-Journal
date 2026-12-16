@@ -5182,8 +5182,10 @@
   var OT_BIAS_TF = ["Up", "Down", "Ranging"];
   // 5-position ladder (16 Dec 2026): legs close at TP1–TP4 (pips from the entry), the 5th is the runner;
   // SL to BE on what's left once +50 is hit. The 1-position comparison = the same trade held to +200 with BE at +50.
-  var OT_LADDER_TPS = [50, 100, 150, 200], OT_LADDER_BE = 50, OT_SINGLE_TP = 200;
-  var OT_HITS = ["0", "1", "2", "3", "4"];
+  // Runner (5th leg): TP at +500; once TP4 (+200) hits its SL goes to +100 automatically, then it's
+  // trailed with structure at roughly half the open profit (+300 → +150).
+  var OT_LADDER_TPS = [50, 100, 150, 200], OT_LADDER_BE = 50, OT_SINGLE_TP = 200, OT_RUNNER_TP = 500, OT_RUNNER_LOCK = 100;
+  var OT_HITS = ["0", "1", "2", "3", "4", "5"];
   var OT_BIAS_KEYS = [["h4", "4H"], ["h1", "1H"], ["m30", "30M"], ["m15", "15M"]];
   var OT_BREAK = ["High", "Low", "None"];
   var OT_NEWS = ["None", "Red folder"];
@@ -5241,7 +5243,7 @@
     return { id: str(e.id) || makeId(), dir: otPick(DIRECTIONS, e.dir), setup: otPick(OT_SETUPS, e.setup), tf: otPick(OT_TF, e.tf),
       // 5 positions (ladder) by default for new entries; older single-position entries with a result stay single.
       ladder: e.ladder === undefined ? !e.result : e.ladder === true,
-      hits: hits !== null && hits >= 0 && hits <= 4 ? Math.round(hits) : null,
+      hits: hits !== null && hits >= 0 && hits <= 5 ? Math.round(hits) : null,
       time: str(e.time).slice(0, 5), price: num(e.price), sl: num(e.sl), tp: num(e.tp),
       slAt: otPick(OT_SLAT, e.slAt), target: otPick(OT_TARGET, e.target), result: otPick(OT_RESULT, e.result), exit: num(e.exit),
       maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), grade: otPick(OT_GRADES, e.grade), trigger: otPick(OT_TRIGGERS, e.trigger),
@@ -5330,14 +5332,17 @@
     // otherwise at BE (once TP1 / +50 was hit) or at the SL (nothing hit).
     if(e.ladder && e.hits !== null && out.risk){
       var rp = out.risk / pip, n = OT_LADDER_TPS.length + 1, sum = 0, ex = e.exit !== null ? (e.exit - e.price) * sign / pip : null;
-      for(var h = 0; h < e.hits; h++) sum += OT_LADDER_TPS[h];
-      var rest = ex !== null ? ex : e.hits >= 1 ? 0 : -rp;
+      var tps = OT_LADDER_TPS.concat([OT_RUNNER_TP]);
+      for(var h = 0; h < e.hits; h++) sum += tps[h];
+      // What's left: closed at the typed price; else the runner at its +100 lock (after TP4),
+      // BE (after TP1) or the SL (nothing hit).
+      var rest = ex !== null ? ex : e.hits >= 4 ? OT_RUNNER_LOCK : e.hits >= 1 ? 0 : -rp;
       sum += (n - e.hits) * rest;
       out.ladder = true;
       out.r = Math.round(sum / (n * rp) * 100) / 100;
       out.r1 = e.hits >= OT_LADDER_TPS.length ? Math.round(OT_SINGLE_TP / rp * 100) / 100 :
         ex !== null ? Math.round(ex / rp * 100) / 100 : e.hits >= 1 ? 0 : -1;
-      out.plannedR = Math.round(((OT_LADDER_TPS.reduce(function(a, b){ return a + b; }, 0)) + OT_SINGLE_TP) / (n * rp) * 100) / 100;
+      out.plannedR = Math.round(tps.reduce(function(a, b){ return a + b; }, 0) / (n * rp) * 100) / 100;
     }
     else if(out.ladder){ /* r set by the ladder above */ }
     else if(e.result === "SL") out.r = -1;
@@ -5397,10 +5402,11 @@
     function rCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
     function numVal(v){ return v === null ? "" : String(v); }
     function chips(g, items, sel, e, cls, extra){
-      return items.map(function(it){
+      var labels = Array.isArray(extra) ? extra : null; if(labels) extra = "";
+      return items.map(function(it, n){
         var on = sel === it;
         return '<button type="button" class="bt-chip' + (on ? " on" : "") + (cls ? " " + cls(it) : "") + '" aria-pressed="' + on + '" data-g="' + g + '"' +
-          (e === undefined ? "" : ' data-e="' + e + '"') + (extra ? " " + extra : "") + ' data-v="' + escapeHtml(it) + '">' + escapeHtml(it) + "</button>";
+          (e === undefined ? "" : ' data-e="' + e + '"') + (extra ? " " + extra : "") + ' data-v="' + escapeHtml(it) + '">' + escapeHtml(labels ? labels[n] : it) + "</button>";
       }).join("");
     }
     function inp(k, val, ph, e, mode){
@@ -5542,9 +5548,9 @@
         '<div class="ot-row"><span class="label">SL placed at</span><div class="bt-chips">' + chips("slAt", OT_SLAT, e.slAt, i) + "</div>" +
           noteBox("slNote", e, i, "Why the SL is there — e.g. above the last LH and the wick of the rejection candle") + "</div>" +
         (e.ladder ?
-          '<div class="ot-row ot-ladder"><span class="label">TPs hit <span class="hint">— TP1 +50 · TP2 +100 · TP3 +150 · TP4 +200 · 5th = runner · SL to BE on the rest at +50</span></span>' +
-            '<div class="bt-chips">' + chips("hits", OT_HITS, e.hits === null ? "" : String(e.hits), i, function(it){ return it === "0" ? "ot-sl" : it === "4" ? "ot-tp" : ""; }) + "</div>" +
-            '<div class="ot-prices"><label>Rest closed at <span class="hint">(blank = BE, or the SL if 0 hit)</span> ' + inp("exit", numVal(e.exit), "runner / early close price", i) + "</label></div>" +
+          '<div class="ot-row ot-ladder"><span class="label">TPs hit <span class="hint">— TP1 +50 · TP2 +100 · TP3 +150 · TP4 +200 · 5 = runner TP +500. SL to BE on the rest at +50; at TP4 the runner\'s SL goes to +100, then trail it with structure (about half the open profit: +300 → +150)</span></span>' +
+            '<div class="bt-chips">' + chips("hits", OT_HITS, e.hits === null ? "" : String(e.hits), i, function(it){ return it === "0" ? "ot-sl" : it === "5" ? "ot-tp" : ""; }, ["0", "1", "2", "3", "4", "5 · runner TP"]) + "</div>" +
+            '<div class="ot-prices"><label>Rest closed at <span class="hint">(blank = BE after TP1, +100 for the runner after TP4, or the SL if 0 hit)</span> ' + inp("exit", numVal(e.exit), "trailed SL / early close price", i) + "</label></div>" +
             noteBox("resultNote", e, i, "How it played out — e.g. TP2 then the runner went BE") + "</div>" +
           stepsBlock(e, i) :
           '<div class="ot-row"><span class="label">Target</span><div class="bt-chips">' + chips("target", OT_TARGET, e.target, i) + "</div>" +
@@ -5610,7 +5616,7 @@
     // Ladder entries: the result follows the TPs hit and the close price.
     function syncLadder(e){
       if(!e.ladder) return;
-      e.result = e.hits === null ? "" : e.exit !== null ? "Closed early" : e.hits === 0 ? "SL" : "TP";
+      e.result = e.hits === null ? "" : e.exit !== null && e.hits < 5 ? "Closed early" : e.hits === 0 ? "SL" : "TP";
     }
     var ENTRY_CHIPS = { grade: OT_GRADES, setup: OT_SETUPS, trigger: OT_TRIGGERS, dir: DIRECTIONS, tf: OT_TF, slAt: OT_SLAT, target: OT_TARGET, result: OT_RESULT };
     var NUM_KEYS = { high: 1, low: 1, price: 1, sl: 1, tp: 1, exit: 1, maxFor: 1, maxAgainst: 1 };
