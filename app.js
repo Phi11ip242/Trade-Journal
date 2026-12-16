@@ -113,58 +113,27 @@
   var SIZING_DEFAULTS = {
     own: 10,            // Own Trade risk %
     brother: 1,         // Brother's calls risk %
-    premium: 20,        // Premium risk %
+    premium: 5,         // Premium risk % (5% from 16 Dec 2026, until ~30 ideas earn more)
     grindLive: 20,      // Grind Room live (Zoom) risk %
     grindSignal: 10,    // Grind Room signal risk % (5 entries together, 120-pip stop)
     lina: 5,            // Lina (Grind Room, support & resistance) risk %
-    inst: 20,           // IT / Thomas risk %
+    inst: 5,            // IT / Thomas risk % (5% from 16 Dec 2026)
     layer: 25,          // pips between layered entries (Own, Premium, IT): 20–25
     grindLiveStop: 120, // Grind live stop from the worst entry: usually 120, sometimes 130–150
     instStop: 100,      // (old) IT stop setting — Thomas now uses the fixed SIGNAL_STOP
     linaStop: 100,      // Lina's stop: 100, 150, 200 or 250 pips
+    v: 2                // settings version: 2 = Premium, Thomas and Lina reset to 5% once (16 Dec 2026)
   };
   var SIZING_RISK_KEYS = ["own", "brother", "premium", "grindLive", "grindSignal", "inst", "lina"];
   var SIZING_LIMITS = {
     own: [0.1, 30], brother: [0.1, 20], premium: [0.1, 20], grindLive: [0.1, 20], grindSignal: [0.1, 20], inst: [0.1, 20], lina: [0.1, 20],
-    layer: [20, 25], grindLiveStop: [100, 150], instStop: [10, 100], linaStop: [100, 250]
+    layer: [20, 25], grindLiveStop: [100, 150], instStop: [10, 100], linaStop: [100, 250], v: [0, 99]
   };
   var LINA_STOPS = [100, 150, 200, 250];
   // Premium and Thomas: one hard 110-pip stop (their SL plus a 10-pip
   // buffer), lots sized so that stop loses exactly the set risk.
   var SIGNAL_STOP = 110;
-  // Premium and Thomas lot size = Callisto's pinned plan scaled to the
-  // balance: 1 lot in total per $5,000, rounded down, never under 0.10,
-  // and never more than a 30% loss if the 110-pip stop is hit.
-  var CALLISTO_LOTS_PER = 5000, CALLISTO_MIN_LOTS = 0.10, CALLISTO_MAX_DD = 0.30;
-  function callistoLots(balance, usdPerPip){
-    if(!(balance > 0) || !(usdPerPip > 0)) return 0;
-    var x = Math.floor(balance / CALLISTO_LOTS_PER * 100 + 1e-9) / 100;
-    x = Math.max(x, CALLISTO_MIN_LOTS);
-    var cap = Math.floor(CALLISTO_MAX_DD * balance / (SIGNAL_STOP * usdPerPip) * 100 + 1e-9) / 100;
-    return round2(Math.min(x, cap));
-  }
-  // A plan with set lots per leg (instead of lots worked out from a risk %).
-  function fixedPlan(stops, offsets, lots, balance, usdPerPip){
-    var legs = stops.map(function(st, i){
-      return { n: i + 1, offset: offsets[i], stop: st, lots: lots, risk: riskDollars(lots, st, usdPerPip) };
-    });
-    var risk = round2(sum(legs.map(function(l){ return l.risk; })));
-    return { legs: legs, lots: lots, totalLots: round2(lots * stops.length), totalStop: sum(stops),
-      risk: risk, riskPct: balance > 0 ? risk / balance : null, tooSmall: lots < 0.01 };
-  }
-  // The Callisto plan for a balance: 1 full entry (the rule) or 3 entries.
-  function callistoPlan(balance, usdPerPip, layer){
-    var lots = callistoLots(balance, usdPerPip);
-    var leg = Math.floor(lots / 3 * 100 + 1e-9) / 100;
-    var single = fixedPlan([SIGNAL_STOP], [0], lots, balance, usdPerPip);
-    return {
-      lots: lots, stop: SIGNAL_STOP,
-      ddDollars: round2(CALLISTO_MAX_DD * balance),
-      ddPips: lots > 0 ? Math.floor(CALLISTO_MAX_DD * balance / (lots * usdPerPip)) : null,
-      single: single,
-      three: fixedPlan([SIGNAL_STOP, SIGNAL_STOP - layer, SIGNAL_STOP - 2 * layer], [0, layer, 2 * layer], leg, balance, usdPerPip)
-    };
-  }
+
   var OWN_PREM_STOP = 100;          // Own Trade and Premium: 100-pip max stop from the first entry
   var GRIND_SIGNAL_STOP = 130;      // Grind Room signal: Aaron's SL is ~120 from NOW; sized on 130 so a fill a few pips off stays inside the risk
   var GRIND_LIVE_LEGS = 8, GRIND_SIGNAL_LEGS = 5, GRIND_LAYER = 10;
@@ -884,6 +853,9 @@
       var n = num(v[k]), lim = SIZING_LIMITS[k];
       if(n !== null && n >= lim[0] && n <= lim[1]) out[k] = n;
     });
+    // One-time reset (16 Dec 2026): Premium, Thomas and Lina to 5% from the journal data review.
+    if(!((num(v.v) || 0) >= 2)){ out.premium = 5; out.inst = 5; out.lina = 5; }
+    out.v = SIZING_DEFAULTS.v;
     return out;
   }
   function sizingValid(key, n){
@@ -1233,12 +1205,6 @@
   // The risk % of a whole idea for a source, from the sizing settings.
   function riskPctForSource(source, settings, balance){
     var sz = (settings && settings.sizing) || SIZING_DEFAULTS;
-    if(source === "Premium" || source === "Thomas"){
-      // Callisto plan: the risk of 1 lot per $5,000 on the 110-pip stop.
-      if(!(balance > 0)) return null;
-      var usd = pairSpec(settings, settings.pairs && settings.pairs.length ? settings.pairs[0].pair : "").usdPerPip;
-      return Math.round(callistoLots(balance, usd) * SIGNAL_STOP * usd / balance * 1000) / 10;
-    }
     if(source === "Own Trade") return sz.own;
     if(source === "Brother") return sz.brother;
     if(source === "Premium") return sz.premium;
@@ -1349,11 +1315,11 @@
     return {
       own: { risk: sz.own, single: single(OWN_PREM_STOP, sz.own), three: three(OWN_PREM_STOP, sz.own) },
       brother: { risk: sz.brother, single: single(OWN_PREM_STOP, sz.brother), three: three(OWN_PREM_STOP, sz.brother) },
-      premium: callistoPlan(balance, usdPerPip, L),
+      premium: { risk: sz.premium, stop: SIGNAL_STOP, single: single(SIGNAL_STOP, sz.premium), three: three(SIGNAL_STOP, sz.premium) },
       grindLive: { risk: sz.grindLive, stop: sz.grindLiveStop, plan: ladder(sz.grindLiveStop, GRIND_LIVE_LEGS, sz.grindLive) },
       grindSignal: { risk: sz.grindSignal, stop: GRIND_SIGNAL_STOP, plan: together(GRIND_SIGNAL_STOP, GRIND_SIGNAL_TPS, sz.grindSignal) },
       lina: { risk: sz.lina, stop: linaStop, single: single(linaStop, sz.lina), three: three(linaStop, sz.lina) },
-      inst: callistoPlan(balance, usdPerPip, L)
+      inst: { risk: sz.inst, stop: SIGNAL_STOP, single: single(SIGNAL_STOP, sz.inst), three: three(SIGNAL_STOP, sz.inst) }
     };
   }
 
@@ -3184,15 +3150,6 @@
     }else{
       var prot = lossProtocol(formDerived, todayStr());
       var riskPct = round2(riskPctForSource(draft.source, settings) * prot.riskMult);
-      if(draft.source === "Premium" || draft.source === "Thomas"){
-        var cl = callistoPlan(prot.sizingBalance, calc.spec.usdPerPip, settings.sizing.layer);
-        var clRisk = riskDollars(cl.lots, calc.stopDistance, calc.spec.usdPerPip);
-        elSizeHint.innerHTML = "Callisto size: <strong>" + fmtLots(cl.lots) + " lots</strong> (1 lot per $5,000 of " +
-          escapeHtml(fmtUsd(prot.sizingBalance)) + ") · at this " + calc.stopDistance.toFixed(1) + "-pip stop: " +
-          escapeHtml(fmtUsd(clRisk)) + " (" + fmtPct(clRisk / prot.sizingBalance) + ") · 30% line " + escapeHtml(fmtUsd(cl.ddDollars)) +
-          " · 3 entries: " + fmtLots(cl.three.lots) + " each";
-        riskPct = null;
-      }
       if(riskPct !== null){
       var size = sizeFor(prot.sizingBalance, riskPct, calc.stopDistance, calc.spec.usdPerPip);
       var plans = sizingPlans(prot.sizingBalance, settings, calc.spec.usdPerPip, prot.riskMult);
@@ -4226,15 +4183,14 @@
 
     var layerNote = "Layered toward the stop every " + L + " pips inside a 50-pip zone; the last entry stays " +
       (OWN_PREM_STOP - 2 * L) + " pips from the stop.";
-    function callistoCard(key, title, c){
-      return planCard(key, title, fmtLots(c.lots) + " lots",
-        "Callisto's plan scaled to your balance: 1 lot per $5,000 (never under 0.10). Hard SL " + SIGNAL_STOP +
-        " pips from the entry. Max loss on one trade is 30% = <strong>" + escapeHtml(fmtUsd(c.ddDollars)) + "</strong>" +
-        (c.ddPips !== null ? " (" + c.ddPips + " pips at " + fmtLots(c.lots) + " lots)" : "") +
-        " — whichever comes first, close. SL to BE and partials after TP1.",
+    // The signal rules for Premium, Thomas and Lina (16 Dec 2026).
+    var SIGNAL_RULES = "<strong>They're out = I'm out</strong>, even on a 20-pip scalp or before BE — take the smaller loss. " +
+      "<strong>They go BE = I go BE</strong> (or manage it myself, never wider). Partials with their calls where the lots allow.";
+    function signalCard(key, title, c, extra){
+      return planCard(key, title, c.risk,
+        "Hard SL " + SIGNAL_STOP + " pips from the entry (their SL + a 10-pip buffer), sized so it loses exactly this risk. " + SIGNAL_RULES + (extra || ""),
         planBlock("1 entry — full size", c.single, "The whole position in at the start, so the partials and the big moves are full size.", "the rule") +
-        planBlock("3 entries", c.three, "Only if you split: " + fmtLots(c.three.lots) + " every " + L + " pips in drawdown; the last entry stays " +
-          (SIGNAL_STOP - 2 * L) + " pips from the stop. At BE, close the worst leg."));
+        planBlock("3 entries", c.three, "Only if you split: every " + L + " pips in drawdown; the last entry stays " + (SIGNAL_STOP - 2 * L) + " pips from the stop. At BE, close the worst leg."));
     }
 
     elPlanCards.innerHTML =
@@ -4248,7 +4204,7 @@
         planBlock("1 entry", p.brother.single, "Stop 100 pips.") +
         planBlock("3 entries", p.brother.three, layerNote)) +
 
-      callistoCard("premium", "Premium (Nick)", p.premium) +
+      signalCard("premium", "Premium (Nick)", p.premium) +
 
       planCard("grindSignal", "Aaron — signal", p.grindSignal.risk,
         "All " + GRIND_SIGNAL_LEGS + " positions together: at NOW if price is already inside his zone, otherwise limits at the zone edge closest to price (never chase past it). Sized on a " + GRIND_SIGNAL_STOP + "-pip stop (his SL is about 120 — the extra 10 covers a fill a few pips off), each position its own TP. Leave unfilled limits until he closes the trade; BE when he calls it. Signals only — live (Zoom) stays as below.",
@@ -4262,14 +4218,15 @@
         }).join("") + "</div>") +
 
       planCard("lina", "Lina", p.lina.risk,
-        "Support &amp; resistance trader. Pick her stop for this trade — the lots change so that stop still loses exactly this risk.",
+        "Support &amp; resistance trader. Pick her stop for this trade — the lots change so that stop still loses exactly this risk. " + SIGNAL_RULES +
+          " If the lots are too small to partial: BE to secure it, then a simple plan — half at her first target, the rest to her TP.",
         planBlock("1 entry · " + p.lina.stop + "-pip stop", p.lina.single, "") +
         planBlock("3 entries", p.lina.three, "Layered toward the stop every " + L + " pips; the last entry stays " + (p.lina.stop - 2 * L) + " pips from the stop."),
         '<div class="seg plan-seg" role="group" aria-label="Lina stop">' + LINA_STOPS.map(function(v){
           return '<button type="button" data-lina-stop="' + v + '" class="' + (p.lina.stop === v ? "on" : "") + '">' + v + " pips</button>";
         }).join("") + "</div>") +
 
-      callistoCard("inst", "Thomas", p.inst);
+      signalCard("inst", "Thomas", p.inst);
 
     renderPartials(p, usd);
   }
