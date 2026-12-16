@@ -5683,6 +5683,21 @@
       return d;
     }
     $("ot-resume").addEventListener("click", function(){ go(nextToTest()); });
+
+    // Clear every ORB test (two taps) to start the edge test fresh. Download a backup first.
+    var clearAllArmed = false;
+    function renderClearAll(){
+      var b = $("ot-clear-all"); if(!b) return;
+      var n = log().length;
+      b.hidden = !n;
+      b.textContent = clearAllArmed ? "Tap again — this deletes all " + n + " logged session" + (n === 1 ? "" : "s") + " for good" : "Clear all ORB tests (" + n + ")";
+    }
+    if($("ot-clear-all")) $("ot-clear-all").addEventListener("click", function(){
+      if(!clearAllArmed){ clearAllArmed = true; renderClearAll(); return; }
+      clearAllArmed = false;
+      settings.orbLog = []; saveSettings();
+      go(nextToTest()); renderStats();
+    });
     var showArmed = false;
     function renderShow(){
       var el = $("ot-show"); if(!el) return;
@@ -5756,6 +5771,7 @@
         }).join("") + "</tbody></table></div></div>";
     }
     function renderStats(){
+      renderClearAll();
       clearTimeout(statsTimer);
       renderDays();
       $("ot-filter").innerHTML = [["", "Backtest + live"], ["bt", "Backtest"], ["live", "Live"]].map(function(x){
