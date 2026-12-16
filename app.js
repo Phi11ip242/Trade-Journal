@@ -295,8 +295,10 @@
 
   // Tabs that can be hidden while focusing on one thing (Settings → Tabs).
   // Hidden on 14 Dec 2026 to focus on the SMC backtest; nothing is deleted.
-  var HIDEABLE_TABS = [["orb", "ORB Tester"], ["ema", "EMA Tester"], ["review", "Day Review"]];
-  var HIDE_TABS_DEFAULT = ["orb", "ema", "review"];
+  var HIDEABLE_TABS = [["orb", "ORB Tester"], ["ema", "EMA Tester"], ["backtest", "Backtest (SMC)"], ["review", "Day Review"]];
+  // 16 Dec 2026: focus switched to ORB + EMA, so the SMC Backtest and Day Review are hidden.
+  var HIDE_TABS_DEFAULT = ["backtest", "review"];
+  var TABS_V = 2;
   var SM_START = "2026-07-01";   // SMC backtest starts here (fresh start, 14 Dec 2026)
 
   var SETTINGS_KEYS = ["startingDeposit", "depositsWithdrawals", "riskOwnPremium", "riskGrindInst", "defaultStop", "maxDrawdown",
@@ -943,7 +945,8 @@
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
-    d.hiddenTabs = Array.isArray(s.hiddenTabs) ? s.hiddenTabs.filter(function(x){ return HIDEABLE_TABS.some(function(t){ return t[0] === x; }); }) : HIDE_TABS_DEFAULT.slice();
+    d.tabsV = TABS_V;
+    d.hiddenTabs = Array.isArray(s.hiddenTabs) && (Number(s.tabsV) || 0) >= TABS_V ? s.hiddenTabs.filter(function(x){ return HIDEABLE_TABS.some(function(t){ return t[0] === x; }); }) : HIDE_TABS_DEFAULT.slice();
     d.orbShow = Array.isArray(s.orbShow) ? s.orbShow.filter(function(x){ return ["Asia", "London", "NY"].indexOf(x) >= 0; }) : null;
     if(d.orbShow && !d.orbShow.length) d.orbShow = null;
     d.emaNotes = str(s.emaNotes).slice(0, 20000);
@@ -5176,9 +5179,11 @@
   // Sessions shown in the ORB Tester (settings.orbShow); null = all three.
   function otShown(){ var v = settings.orbShow; return Array.isArray(v) && v.length ? OT_SESSIONS.filter(function(x){ return v.indexOf(x) >= 0; }) : OT_SESSIONS.slice(); }
   var OT_TREND = ["Up", "Down", "Range"];
+  var OT_BIAS_TF = ["Up", "Down", "Ranging"];
+  var OT_BIAS_KEYS = [["h4", "4H"], ["h1", "1H"], ["m30", "30M"], ["m15", "15M"]];
   var OT_BREAK = ["High", "Low", "None"];
   var OT_NEWS = ["None", "Red folder"];
-  var OT_REASONS = ["No break", "Chopped inside range", "No pattern", "No confirmation candle", "News spike", "Range too big", "Other"];
+  var OT_REASONS = ["No bias", "Break against the bias", "No break", "Chopped inside range", "No pattern", "No confirmation candle", "News spike", "Range too big", "Other"];
   var OT_SETUPS = ["Breakout continuation", "Break & retest (BNR)", "Three-bar", "Structure break", "Failed move (break-back)", "Midline reject", "Midline reclaim"];
   var OT_TF = ["1M", "2M", "5M", "15M"];
   var OT_SLAT = ["Other side of range", "Midline", "Three-bar candle 2", "Structure", "Fixed"];
@@ -5212,10 +5217,11 @@
   ];
   var OT_RULES_DEFAULT = [
     ["Sessions (SAST)", "Asia 03:00, London 09:00, NY 16:30; an hour earlier while the US is on summer time (mid-March to early November). The tester shows the right times for each day. Trade until 3 hours after the open."],
-    ["What I read", "Only the 15-minute ORB (first candle, wicks included) and the 1M price action around it: structure (HH/HL, LH/LL), candle patterns and closes. No pre-open bias, no SMT, no silver."],
+    ["Bias first", "Before the open, read the EMA order (25/50/100/200) on 4H, 1H, 30M and 15M. All 4 agree = A, 3 with none against = B, anything else = no bias. No bias = no trade."],
+    ["What I read", "The 15-minute ORB (first candle, wicks included) and the 5M for the break; the 1M only to fine-tune the entry. No SMT, no silver."],
     ["The box", "ORB high, ORB low and the midline (half-way). Type high and low; midline and range size fill in themselves."],
     ["Midline", "Between the midline and the ORB high = bullish, between the midline and the ORB low = bearish. Beyond the high or low = trending that way."],
-    ["Breaks", "A break counts on a body candle close (BCC) outside the range. A wick out and back is not a break. A close back inside = the break failed."],
+    ["Breaks", "The trade: a 5M body candle close (BCC) outside the range in the direction of the bias. A break against the bias is not traded. A wick out and back is not a break. A close back inside = the break failed."],
     ["Setups", "Breakout continuation · Break & retest of the ORB edge · Failed move (close back inside → the other way) · Midline reject / reclaim · Three-bar · Structure break."],
     ["Entry triggers", "Big-body candle close · close back inside · wick rejection · retest hold · consolidation break · engulfing · morning / evening star."],
     ["Stop and target", "Stop at the invalidation: the midline, the other side of the pattern, or the structure. Target the next ORB level (midline / range high or low) or a fixed 1.5–2R; 1.5R minimum."],
@@ -5262,7 +5268,9 @@
   function normalizeOrbSession(s){
     s = s && typeof s === "object" ? s : {};
     return { id: str(s.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : "", session: otPick(OT_SESSIONS, s.session),
-      high: num(s.high), low: num(s.low), trend: otPick(OT_TREND, s.trend), firstBreak: otPick(OT_BREAK, s.firstBreak), news: otPick(OT_NEWS, s.news),
+      high: num(s.high), low: num(s.low), trend: otPick(OT_TREND, s.trend),
+      // Pre-open bias from the EMA order (25/50/100/200) on each timeframe — same read as the EMA Tester.
+      h4: otPick(OT_BIAS_TF, s.h4), h1: otPick(OT_BIAS_TF, s.h1), m30: otPick(OT_BIAS_TF, s.m30), m15: otPick(OT_BIAS_TF, s.m15), firstBreak: otPick(OT_BREAK, s.firstBreak), news: otPick(OT_NEWS, s.news),
       inRange: otPick(OT_INRANGE, s.inRange), held: otPick(OT_HELD, s.held), breakTime: str(s.breakTime).slice(0, 5), failTime: str(s.failTime).slice(0, 5),
       noSetup: s.noSetup === true, reason: otPick(OT_REASONS, s.reason),
       entries: Array.isArray(s.entries) ? s.entries.map(normalizeOrbEntry) : [],
@@ -5300,7 +5308,10 @@
     pip = pip || FALLBACK_PIP_SIZE;
     var box = s.high !== null && s.low !== null && s.high > s.low;
     var mid = box ? (s.high + s.low) / 2 : null, rangePips = box ? (s.high - s.low) / pip : null;
-    var out = { mid: mid, rangePips: rangePips, size: otSizeOf(rangePips), risk: null, plannedR: null, r: null, vsMid: "", withTrend: "", withBreak: "", warn: "", lastSl: null, moves: 0 };
+    var out = { mid: mid, rangePips: rangePips, size: otSizeOf(rangePips), risk: null, plannedR: null, r: null, vsMid: "", withTrend: "", withBreak: "", withBias: "", warn: "", lastSl: null, moves: 0 };
+    var bias = emaBias(s);
+    out.bias = bias;
+    out.biasLabel = bias.dir ? (bias.dir === "Buy" ? "Buy " : "Sell ") + bias.grade : bias.grade === "C" ? "Mixed (C)" : "";
     if(!e) return out;
     var sign = e.dir === "Sell" ? -1 : 1;
     if(e.price !== null && e.sl !== null && e.price !== e.sl) out.risk = Math.abs(e.price - e.sl);
@@ -5320,6 +5331,7 @@
     if(e.result === "Trailed SL hit" && out.risk && out.lastSl !== null) out.r = Math.round((out.lastSl - e.price) * sign / out.risk * 100) / 100;
     if(mid !== null && e.price !== null) out.vsMid = e.price >= mid ? "Above" : "Below";
     if(s.trend && e.dir) out.withTrend = s.trend === "Range" ? "Range" : (s.trend === "Up") === (e.dir === "Buy") ? "With" : "Against";
+    if(e.dir && out.biasLabel) out.withBias = !bias.dir ? "No bias" : bias.dir === e.dir ? "With the bias" : "Against the bias";
     if(s.firstBreak && e.dir) out.withBreak = s.firstBreak === "None" ? "No break" : (s.firstBreak === "High") === (e.dir === "Buy") ? "With the break" : "Against the break";
     if(e.dir && e.price !== null){
       if(e.sl !== null && (e.sl - e.price) * sign > 0) out.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
@@ -5403,6 +5415,12 @@
         lines.join("") + (s.notes ? '<div class="ot-line hint">' + escapeHtml(s.notes.length > 160 ? s.notes.slice(0, 160) + "…" : s.notes) + "</div>" : "") +
         '<div class="form-actions"><span class="ot-saved">✓ Saved</span><button type="button" class="ghost small" data-act="edit">Edit</button></div></div>';
     }
+    function biasText(s){
+      var b = emaBias(s);
+      if(!b.text) return '<span class="hint">Set the EMA order on all 4 timeframes.</span>';
+      return '<strong class="et-bias-' + (b.grade || "C") + '">' + escapeHtml(b.text) + "</strong>" +
+        (b.dir ? ' <span class="hint">— only take the ' + b.dir.toLowerCase() + " break (5M body close outside the ORB).</span>" : ' <span class="hint">— no bias, no trade.</span>');
+    }
     function cardHtml(sess){
       var saved = find(curDate, sess), s = saved || normalizeOrbSession({ date: curDate, session: sess, live: curDate >= todayStr() });
       var t = times(curDate)[sess], c0 = orbCalc(s, null, pip());
@@ -5415,6 +5433,9 @@
         '<div class="ot-row"><div class="bt-chips">' +
           '<button type="button" class="bt-chip' + (!s.live ? " on" : "") + '" data-act="mode" data-v="bt">Backtest (replay)</button>' +
           '<button type="button" class="bt-chip ot-live-chip' + (s.live ? " on" : "") + '" data-act="mode" data-v="live">Live</button></div></div>' +
+        '<div class="ot-step">0 · Bias before the open <span class="hint">(EMA 25/50/100/200 order: Up = 25&gt;50&gt;100&gt;200 with price above the 25; Down = the reverse)</span></div>' +
+        OT_BIAS_KEYS.map(function(k){ return '<div class="ot-row"><span class="label">' + k[1] + '</span><div class="bt-chips">' + chips(k[0], OT_BIAS_TF, s[k[0]]) + "</div></div>"; }).join("") +
+        '<div class="ot-row ot-bias" data-calc="bias">' + biasText(s) + "</div>" +
         '<div class="ot-step">1 · The box <span class="hint">(first 15-min candle, wicks included)</span></div>' +
         '<div class="ot-box">' +
           '<label>ORB high ' + inp("high", numVal(s.high), "e.g. 2652.40") + "</label>" +
@@ -5552,7 +5573,7 @@
       while(s.entries.length <= i) s.entries.push(normalizeOrbEntry({}));
       return s.entries[i];
     }
-    var SESSION_CHIPS = { trend: OT_TREND, firstBreak: OT_BREAK, news: OT_NEWS, reason: OT_REASONS, silver: OT_SILVER, dayType: OT_DAYTYPE, inRange: OT_INRANGE, held: OT_HELD };
+    var SESSION_CHIPS = { h4: OT_BIAS_TF, h1: OT_BIAS_TF, m30: OT_BIAS_TF, m15: OT_BIAS_TF, trend: OT_TREND, firstBreak: OT_BREAK, news: OT_NEWS, reason: OT_REASONS, silver: OT_SILVER, dayType: OT_DAYTYPE, inRange: OT_INRANGE, held: OT_HELD };
     var ENTRY_CHIPS = { grade: OT_GRADES, setup: OT_SETUPS, trigger: OT_TRIGGERS, dir: DIRECTIONS, tf: OT_TF, slAt: OT_SLAT, target: OT_TARGET, result: OT_RESULT };
     var NUM_KEYS = { high: 1, low: 1, price: 1, sl: 1, tp: 1, exit: 1, maxFor: 1, maxAgainst: 1 };
 
@@ -5765,6 +5786,8 @@
       var reasonKeys = OT_REASONS.concat(["—"]).filter(function(k){ return reasons[k]; });
       $("ot-breakdowns").innerHTML = (rows.length || noSetup.length || mrows.length ?
         (filter ? "" : table("By session", rows, function(r){ return r.s.session === "NY" ? "New York" : r.s.session; }, ["Asia", "London", "New York"])) +
+        table("With or against the EMA bias", rows, function(r){ return r.c.withBias; }, ["With the bias", "Against the bias", "No bias"]) +
+        table("Bias strength", rows, function(r){ return r.c.biasLabel; }, ["Buy A", "Buy B", "Sell A", "Sell B", "Mixed (C)"]) +
         table("Setup", rows, function(r){ return r.e.setup; }, OT_SETUPS) +
         table("By entry number (is one-and-done better?)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
         table("With or against the first break", rows, function(r){ return r.c.withBreak; }, ["With the break", "Against the break", "No break"]) +
@@ -5915,14 +5938,14 @@
 
     // ----- CSV (one row per entry, plus no-setup sessions) -----
     $("ot-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at",
+      var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at", "4H", "1H", "30M", "15M", "Bias",
         "Result", "No-setup reason", "Grade", "Setup", "Setup notes", "Entry trigger", "Trigger notes", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "SL notes", "Target", "Target notes", "Exit (if closed early)", "SL moves", "Last SL",
         "Planned R", "R", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Result notes", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
-        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime];
+        var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime, s.h4, s.h1, s.m30, s.m15, c0.biasLabel];
         var tail = [s.dayType, s.notes];
         if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(26).fill(""), tail));
         var n = 0;
