@@ -5396,6 +5396,8 @@
       sum += (n - hits) * rest;
       out.ladder = true;
       out.r = Math.round(sum / (n * rp) * 100) / 100;
+      // Same trade with the runner closed at TP4 (+200) instead: is the runner worth keeping?
+      out.r2 = hits >= OT_LADDER_TPS.length ? Math.round((OT_LADDER_TPS.reduce(function(a, b){ return a + b; }, 0) + OT_SINGLE_TP) / (n * rp) * 100) / 100 : out.r;
       out.r1 = e.hits >= OT_LADDER_TPS.length ? Math.round(OT_SINGLE_TP / rp * 100) / 100 :
         ex !== null ? Math.round(ex / rp * 100) / 100 : e.hits >= 1 ? 0 : -1;
       out.plannedR = Math.round(tps.reduce(function(a, b){ return a + b; }, 0) / (n * rp) * 100) / 100;
@@ -5429,9 +5431,9 @@
     var rp = out.risk ? out.risk / pip : null;
     out.riskPips = rp;
     function on100(v){ return v === null || v === undefined || !rp ? v : Math.round(v * rp / OT_SIZE_PIPS * 100) / 100; }
-    out.rSl = out.r; out.r1Sl = out.r1; out.plannedRSl = out.plannedR;
-    out.r100 = on100(out.r); out.r1_100 = on100(out.r1); out.plannedR100 = on100(out.plannedR);
-    if(otRBasis() === "100"){ out.r = out.r100; out.r1 = out.r1_100; out.plannedR = out.plannedR100; }
+    out.rSl = out.r; out.r1Sl = out.r1; out.r2Sl = out.r2; out.plannedRSl = out.plannedR;
+    out.r100 = on100(out.r); out.r1_100 = on100(out.r1); out.r2_100 = on100(out.r2); out.plannedR100 = on100(out.plannedR);
+    if(otRBasis() === "100"){ out.r = out.r100; out.r1 = out.r1_100; out.r2 = out.r2_100; out.plannedR = out.plannedR100; }
     if(!out.warn && rp !== null && rp > OT_SIZE_PIPS + 0.5) out.warn = "SL is " + Math.round(rp) + " pips — past the " + OT_SIZE_PIPS + "-pip size, so a full loss costs " + (Math.round(rp) / OT_SIZE_PIPS).toFixed(2) + "R";
     return out;
   }
@@ -5882,9 +5884,9 @@
           '<td class="' + rCls(tot / v.length) + '">' + fmtR(Math.round(tot / v.length * 100) / 100) + '</td><td class="' + rCls(tot) + '">' + fmtR(Math.round(tot * 100) / 100) + "</td></tr>";
       }
       var with5 = lr.filter(function(r){ return r.c.withBias === "With the bias"; });
-      return '<div class="bt-break"><h3>5 positions vs 1 position to +200</h3><div class="hint">Same trades, same entry and SL. 1 position = held to +200 with BE at +50. ' + (otRBasis() === "100" ? "R on the 100-pip size." : "R on the actual SL.") + '</div><div class="mini-scroll"><table class="mini-table">' +
+      return '<div class="bt-break"><h3>Runner or not: 5 positions vs closing at +200</h3><div class="hint">Same trades, same entry and SL. Runner closed at TP4 = all 5 positions out by +200. 1 position = held to +200 with BE at +50. ' + (otRBasis() === "100" ? "R on the 100-pip size." : "R on the actual SL.") + '</div><div class="mini-scroll"><table class="mini-table">' +
         "<thead><tr><th></th><th>Trades</th><th>In profit</th><th>BE</th><th>Avg R</th><th>Total R</th></tr></thead><tbody>" +
-        line("5 positions (ladder)", "r") + line("1 position to +200", "r1") + "</tbody></table></div></div>";
+        line("5 positions (ladder)", "r") + line("5 positions, runner closed at TP4 (+200)", "r2") + line("1 position to +200", "r1") + "</tbody></table></div></div>";
     }
     // Missed setups: what each would have made and why it was missed, to learn from.
     function missedHtml(mrows){
@@ -6008,14 +6010,14 @@
     $("ot-csv").addEventListener("click", function(){
       var head = ["Date", "Day", "Session", "Entry", "Taken or out of session", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "4H", "1H", "30M", "15M", "Bias", "4H order", "1H order", "30M order", "15M order",
         "Result", "No-setup reason", "Setup", "Entry trigger", "XAG", "XAUEUR", "SMT setup", "SMT direction", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "SL pips", "SL at", "TP (1 position)", "Positions", "TPs hit", "Runner / rest closed at",
-        "Planned R (100-pip size)", "Planned R (actual SL)", "R (100-pip size)", "R (actual SL)", "R if 1 position to +200 (100-pip size)", "R if 1 position to +200 (actual SL)", "Price vs midline", "Trade notes", "Session notes"];
+        "Planned R (100-pip size)", "Planned R (actual SL)", "R (100-pip size)", "R (actual SL)", "R if 1 position to +200 (100-pip size)", "R if 1 position to +200 (actual SL)", "R if the runner closed at +200 (100-pip size)", "Price vs midline", "Trade notes", "Session notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
         var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.h4, s.h1, s.m30, s.m15, c0.biasLabel, s.h4o, s.h1o, s.m30o, s.m15o];
         var tail = [s.notes];
-        if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(25).fill(""), tail));
+        if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(26).fill(""), tail));
         var n = 0;
         s.entries.forEach(function(e){
           if(!e.result || (s.noSetup && !e.missed)) return;
@@ -6024,7 +6026,7 @@
           out.push(base.concat([e.missed ? "Out of session" : ["1st", "2nd", "3rd"][n] || (n + 1) + "th", orbKind(s, e)], box, [e.result, "", otSetupOf(e),
             e.xauBreak ? "5M BCC " + (e.xauBreak === "High" ? "above the ORB high" : "below the ORB low") : "", e.xagBreak, e.eurBreak, c.smt ? c.smt.type : "", c.smt ? c.smt.dir : "",
             e.dir, e.tf, e.time, e.price, e.sl, c.riskPips === null ? "" : Math.round(c.riskPips), otSlAt(c), e.ladder ? "" : e.tp, e.ladder ? "5" : "1", e.hits === null ? "" : e.hits, e.exit,
-            c.plannedR100, c.plannedRSl, c.r100, c.rSl, c.ladder ? c.r1_100 : "", c.ladder ? c.r1Sl : "", c.vsMid, notes], tail));
+            c.plannedR100, c.plannedRSl, c.r100, c.rSl, c.ladder ? c.r1_100 : "", c.ladder ? c.r1Sl : "", c.ladder ? c.r2_100 : "", c.vsMid, notes], tail));
           if(!e.missed) n++;
         });
       });
