@@ -5891,6 +5891,38 @@
         "<thead><tr><th></th><th>Trades</th><th>In profit</th><th>BE</th><th>Avg R</th><th>Total R</th></tr></thead><tbody>" +
         line("5 positions (ladder)", "r") + line("5 positions, runner closed at TP4 (+200)", "r2") + line("1 position to +200", "r1") + "</tbody></table></div></div>";
     }
+    // "Is it an edge?" — the stats that say whether the average is real or luck, each with a reminder of what it means.
+    function edgeHtml(rows){
+      var rs = rows.map(function(r){ return r.c.r; }).filter(function(v){ return v !== null && v !== undefined; });
+      var n = rs.length;
+      if(n < 2) return '<div class="hint">The edge stats show up once you have a few trades.</div>';
+      var m = mean(rs), sd = Math.sqrt(rs.reduce(function(a, v){ return a + (v - m) * (v - m); }, 0) / (n - 1));
+      var se = sd / Math.sqrt(n), t = se > 0 ? m / se : null;
+      var won = rs.filter(function(v){ return v > 0; }).reduce(function(a, v){ return a + v; }, 0);
+      var lost = -rs.filter(function(v){ return v < 0; }).reduce(function(a, v){ return a + v; }, 0);
+      var cum = 0, peak = 0, dd = 0, run = 0, streak = 0;
+      rs.forEach(function(v){ cum += v; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); if(v < 0){ run++; streak = Math.max(streak, run); } else if(v > 0) run = 0; });
+      var need = m > 0 && sd > 0 ? Math.ceil(Math.pow(2 * sd / m, 2)) : null;
+      var verdict = t === null ? "—" : n < 20 ? "Too few trades to judge yet" : t < 1 ? "Looks like noise so far" : t < 2 ? "Could still be luck" : t < 3 ? "Likely a real edge" : "Strong — very unlikely to be luck";
+      function r2(v){ return Math.round(v * 100) / 100; }
+      return '<h3 class="ot-edge-title">Is it an edge? <span class="hint">(' + (otRBasis() === "100" ? "R on the 100-pip size" : "R on the actual SL") + ", taken trades only)</span></h3>" +
+        '<div class="stats-grid">' +
+        statCard("otT", "t-score", t === null ? "—" : '<span class="' + (t >= 2 ? "pos" : "") + '">' + t.toFixed(2) + "</span>",
+          verdict + ". Avg R ÷ (SD ÷ √trades): how far the average sits above zero in noise units. 2+ = about 95% sure it isn't luck") +
+        statCard("otCI", "95% range of avg R", fmtR(r2(m - 2 * se)) + " to " + fmtR(r2(m + 2 * se)),
+          "Where your true avg R most likely sits. If the low end is above 0, the edge is probably real") +
+        statCard("otPF", "Profit factor", lost > 0 ? (won / lost).toFixed(2) : won > 0 ? "No losses yet" : "—",
+          "Total R won ÷ total R lost. Above 1 makes money; 1.5+ good; 2+ strong") +
+        statCard("otSD", "Standard deviation", sd.toFixed(2) + "R",
+          "How spread out single trades are around the average. Bigger = bumpier equity and more trades needed to trust it") +
+        statCard("otNeed", "Trades needed", need === null ? "—" : String(need) + (n >= need ? " ✓" : " (have " + n + ")"),
+          "How many trades it takes for this avg R and SD to reach a t-score of 2") +
+        statCard("otDD", "Max drawdown", dd > 0 ? "−" + dd.toFixed(2) + "R" : "0R",
+          "The biggest drop from a high point in total R. At 5% risk, −5R ≈ −23% of the account") +
+        statCard("otStreak", "Longest losing streak", String(streak),
+          "Most losses in a row (BE doesn't break a streak). Expect longer ones over time") +
+        "</div>";
+    }
     // One trade at a time (what you took) vs also taking every break that came while already in a trade.
     function everyBreak(rows, irows){
       if(!irows.length) return "";
@@ -5940,6 +5972,7 @@
         statCard("otRange", "Avg range", ranges.length ? fmtN(mean(ranges), 0) + " pips" : "—") +
         statCard("otMissed", "Out of session", String(ms.n), ms.n ? "would have made " + fmtR(ms.totR) + " · not in your stats" : "setups outside the session times") +
         statCard("otInTrade", "Already in a trade", String(is.n), is.n ? "would have made " + fmtR(is.totR) + " · not in your stats" : "breaks skipped while in a trade");
+      $("ot-edge").innerHTML = edgeHtml(rows);
       renderChart(rows);
       var wd = ["Mon", "Tue", "Wed", "Thu", "Fri"];
       var reasons = {};
