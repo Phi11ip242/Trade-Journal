@@ -5374,7 +5374,9 @@
     out.bias = bias;
     out.biasLabel = bias.dir ? (bias.dir === "Buy" ? "Buy " : "Sell ") + bias.grade : bias.grade === "C" ? "Mixed (C)" : "";
     if(!e) return out;
-    var sign = e.dir === "Sell" ? -1 : 1;
+    // No direction tapped: read it from the SL side (SL below the entry = buy).
+    var dirOf = e.dir || (e.price !== null && e.sl !== null && e.sl !== e.price ? (e.sl < e.price ? "Buy" : "Sell") : "");
+    var sign = dirOf === "Sell" ? -1 : 1;
     var sl = e.sl !== null ? e.sl : e.price !== null && e.dir ? e.price - sign * OT_SIZE_PIPS * pip : null;
     out.slDefault = e.sl === null && sl !== null;
     if(e.price !== null && sl !== null && e.price !== sl) out.risk = Math.abs(e.price - sl);
@@ -5385,11 +5387,13 @@
     if(e.ladder && e.hits !== null && out.risk){
       var rp = out.risk / pip, n = OT_LADDER_TPS.length + 1, sum = 0, ex = e.exit !== null ? (e.exit - e.price) * sign / pip : null;
       var tps = OT_LADDER_TPS.concat([OT_RUNNER_TP]);
-      for(var h = 0; h < e.hits; h++) sum += tps[h];
+      // "5" with a close price typed = TP4 hit and the runner closed at that price (only a blank close means the +500 TP).
+      var hits = e.hits === 5 && ex !== null ? 4 : e.hits;
+      for(var h = 0; h < hits; h++) sum += tps[h];
       // What's left: closed at the typed price; else the runner at its +100 lock (after TP4),
       // BE (after TP1) or the SL (nothing hit).
-      var rest = ex !== null ? ex : e.hits >= 4 ? OT_RUNNER_LOCK : e.hits >= 1 ? 0 : -rp;
-      sum += (n - e.hits) * rest;
+      var rest = ex !== null ? ex : hits >= 4 ? OT_RUNNER_LOCK : hits >= 1 ? 0 : -rp;
+      sum += (n - hits) * rest;
       out.ladder = true;
       out.r = Math.round(sum / (n * rp) * 100) / 100;
       out.r1 = e.hits >= OT_LADDER_TPS.length ? Math.round(OT_SINGLE_TP / rp * 100) / 100 :
@@ -5412,14 +5416,15 @@
     if(mid !== null && e.price !== null) out.vsMid = e.price >= mid ? "Above" : "Below";
     if(s.trend && e.dir) out.withTrend = s.trend === "Range" ? "Range" : (s.trend === "Up") === (e.dir === "Buy") ? "With" : "Against";
     out.smt = otSmt(e);
-    out.withSmt = out.smt && e.dir ? (out.smt.dir === e.dir ? "Followed the SMT read" : "Against the SMT read") : "";
-    if(e.dir && out.biasLabel) out.withBias = !bias.dir ? "No bias" : bias.dir === e.dir ? "With the bias" : "Against the bias";
+    out.withSmt = out.smt && dirOf ? (out.smt.dir === dirOf ? "Followed the SMT read" : "Against the SMT read") : "";
+    if(dirOf && out.biasLabel) out.withBias = !bias.dir ? "No bias" : bias.dir === dirOf ? "With the bias" : "Against the bias";
     if(s.firstBreak && e.dir) out.withBreak = s.firstBreak === "None" ? "No break" : (s.firstBreak === "High") === (e.dir === "Buy") ? "With the break" : "Against the break";
     if(e.dir && e.price !== null){
       if(e.sl !== null && (e.sl - e.price) * sign > 0) out.warn = "SL is on the wrong side for a " + e.dir.toLowerCase();
       else if(e.tp !== null && (e.tp - e.price) * sign < 0) out.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
       else if(e.result === "Trailed SL hit" && out.lastSl === null) out.warn = "Add the SL move(s) below so the trailed result can be worked out";
     }
+    else if(!e.dir && dirOf) out.warn = "No direction tapped — worked out as a " + dirOf.toLowerCase() + " from the SL";
     // Both ways: R on the actual SL, and R on the 100-pip size (same pips ÷ 100).
     var rp = out.risk ? out.risk / pip : null;
     out.riskPips = rp;
