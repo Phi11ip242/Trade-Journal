@@ -5900,8 +5900,12 @@
       var se = sd / Math.sqrt(n), t = se > 0 ? m / se : null;
       var won = rs.filter(function(v){ return v > 0; }).reduce(function(a, v){ return a + v; }, 0);
       var lost = -rs.filter(function(v){ return v < 0; }).reduce(function(a, v){ return a + v; }, 0);
-      var cum = 0, peak = 0, dd = 0, run = 0, streak = 0;
-      rs.forEach(function(v){ cum += v; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); if(v < 0){ run++; streak = Math.max(streak, run); } else if(v > 0) run = 0; });
+      var cum = 0, peak = 0, dd = 0, run = 0, streak = 0, wrun = 0, wstreak = 0;
+      rs.forEach(function(v){
+        cum += v; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum);
+        if(v < 0){ run++; streak = Math.max(streak, run); wrun = 0; }
+        else if(v > 0){ wrun++; wstreak = Math.max(wstreak, wrun); run = 0; }
+      });
       var need = m > 0 && sd > 0 ? Math.ceil(Math.pow(2 * sd / m, 2)) : null;
       var verdict = t === null ? "—" : n < 20 ? "Too few trades to judge yet" : t < 1 ? "Looks like noise so far" : t < 2 ? "Could still be luck" : t < 3 ? "Likely a real edge" : "Strong — very unlikely to be luck";
       function r2(v){ return Math.round(v * 100) / 100; }
@@ -5919,6 +5923,8 @@
           "How many trades it takes for this avg R and SD to reach a t-score of 2") +
         statCard("otDD", "Max drawdown", dd > 0 ? "−" + dd.toFixed(2) + "R" : "0R",
           "The biggest drop from a high point in total R. At 5% risk, −5R ≈ −23% of the account") +
+        statCard("otWStreak", "Longest winning streak", '<span class="' + (wstreak ? "pos" : "") + '">' + wstreak + "</span>",
+          "Most wins in a row (BE doesn't break a streak). Enjoy it, but don't size up because of it") +
         statCard("otStreak", "Longest losing streak", String(streak),
           "Most losses in a row (BE doesn't break a streak). Expect longer ones over time") +
         "</div>";
