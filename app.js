@@ -953,6 +953,7 @@
       }); });
     }
     d.orbTfV = 1;
+    d.orbRBasis = s.orbRBasis === "sl" ? "sl" : "100";
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
@@ -5214,6 +5215,11 @@
   // Runner (5th leg): TP at +500; once TP4 (+200) hits its SL goes to +100 automatically, then it's
   // trailed with structure at roughly half the open profit (+300 → +150).
   var OT_LADDER_TPS = [50, 100, 150, 200], OT_LADDER_BE = 50, OT_SINGLE_TP = 200, OT_RUNNER_TP = 500, OT_RUNNER_LOCK = 100;
+  // Sizing stop (17 Dec 2026): every ORB trade is sized as if the SL were 100 pips. The SL starts at 100 and moves
+  // to closer structure if there is any. R is worked out both ways: on the 100-pip size (what the account makes)
+  // and on the actual SL (the trade's own R:R). A blank SL = 100 pips.
+  var OT_SIZE_PIPS = 100;
+  function otRBasis(){ return settings.orbRBasis === "sl" ? "sl" : "100"; }
   var OT_HITS = ["0", "1", "2", "3", "4", "5"];
   var OT_BIAS_KEYS = [["h4", "4H"], ["h1", "1H"], ["m30", "30M"], ["m15", "15M"]];
   var OT_BREAK = ["High", "Low", "None"];
@@ -5355,7 +5361,9 @@
     out.biasLabel = bias.dir ? (bias.dir === "Buy" ? "Buy " : "Sell ") + bias.grade : bias.grade === "C" ? "Mixed (C)" : "";
     if(!e) return out;
     var sign = e.dir === "Sell" ? -1 : 1;
-    if(e.price !== null && e.sl !== null && e.price !== e.sl) out.risk = Math.abs(e.price - e.sl);
+    var sl = e.sl !== null ? e.sl : e.price !== null && e.dir ? e.price - sign * OT_SIZE_PIPS * pip : null;
+    out.slDefault = e.sl === null && sl !== null;
+    if(e.price !== null && sl !== null && e.price !== sl) out.risk = Math.abs(e.price - sl);
     if(out.risk && e.tp !== null) out.plannedR = Math.round(Math.abs(e.tp - e.price) / out.risk * 100) / 100;
     if(e.result === "TP") out.r = out.plannedR;
     // Ladder: legs that hit TP1..TPn bank those pips; the rest close at the exit price if given,
@@ -5398,6 +5406,14 @@
       else if(e.tp !== null && (e.tp - e.price) * sign < 0) out.warn = "TP is on the wrong side for a " + e.dir.toLowerCase();
       else if(e.result === "Trailed SL hit" && out.lastSl === null) out.warn = "Add the SL move(s) below so the trailed result can be worked out";
     }
+    // Both ways: R on the actual SL, and R on the 100-pip size (same pips ÷ 100).
+    var rp = out.risk ? out.risk / pip : null;
+    out.riskPips = rp;
+    function on100(v){ return v === null || v === undefined || !rp ? v : Math.round(v * rp / OT_SIZE_PIPS * 100) / 100; }
+    out.rSl = out.r; out.r1Sl = out.r1; out.plannedRSl = out.plannedR;
+    out.r100 = on100(out.r); out.r1_100 = on100(out.r1); out.plannedR100 = on100(out.plannedR);
+    if(otRBasis() === "100"){ out.r = out.r100; out.r1 = out.r1_100; out.plannedR = out.plannedR100; }
+    if(!out.warn && rp !== null && rp > OT_SIZE_PIPS + 0.5) out.warn = "SL is " + Math.round(rp) + " pips — past the " + OT_SIZE_PIPS + "-pip size, so a full loss costs " + (Math.round(rp) / OT_SIZE_PIPS).toFixed(2) + "R";
     return out;
   }
   function otEntryUsed(e){ return !!(e.dir || e.setup || e.trigger || e.tf || e.time || e.price !== null || e.sl !== null || e.tp !== null || e.slAt || e.target || e.result || e.exit !== null || e.maxFor !== null || e.maxAgainst !== null || e.grade || (e.steps && e.steps.length)); }
@@ -5538,10 +5554,11 @@
       var c = orbCalc(s, e, pip()), bits = [];
       if(c.vsMid) bits.push("Price vs midline <strong>" + c.vsMid + "</strong>");
       if(c.withBreak) bits.push("First break <strong>" + c.withBreak.replace(" the break", "").replace("No break", "none") + "</strong>");
-      if(c.risk) bits.push("Risk <strong>" + fmtN(c.risk / pip(), 0) + " pips</strong>");
-      bits.push("Planned <strong>" + (c.plannedR === null ? "—" : c.plannedR.toFixed(2) + "R") + "</strong>");
-      if(c.ladder) bits.push('5 positions <strong class="' + rCls(c.r) + '">' + fmtR(c.r) + '</strong> · 1 position to +200 <strong class="' + rCls(c.r1) + '">' + fmtR(c.r1) + "</strong>");
-      else if(e.result) bits.push('Result <strong class="' + rCls(c.r) + '">' + fmtR(c.r) + "</strong>");
+      function both(a, b){ return '<strong class="' + rCls(a) + '">' + fmtR(a) + "</strong> on 100 · " + '<span class="' + rCls(b) + '">' + fmtR(b) + "</span> on the SL"; }
+      if(c.risk) bits.push("SL <strong>" + fmtN(c.riskPips, 0) + " pips</strong>" + (c.slDefault ? " (blank = 100)" : "") + " · sized for " + OT_SIZE_PIPS);
+      bits.push("Planned " + (c.plannedR100 === null ? "<strong>—</strong>" : both(c.plannedR100, c.plannedRSl)));
+      if(c.ladder) bits.push("5 positions " + both(c.r100, c.rSl) + " · 1 position to +200 " + both(c.r1_100, c.r1Sl));
+      else if(e.result) bits.push("Result " + both(c.r100, c.rSl));
       if(c.moves) bits.push("SL moved " + c.moves + "×, furthest <strong>" + c.stage + "</strong> (last " + (c.lastSlPips > 0 ? "+" : "") + c.lastSlPips + " pips)");
       return bits.join(" · ") + (c.warn ? '<div class="ot-warn">' + escapeHtml(c.warn) + "</div>" : "");
     }
@@ -5575,7 +5592,7 @@
         '<div class="ot-prices">' +
           "<label>Time " + inp("time", e.time, hm(times(curDate)[s.session] + 22), i, "numeric") + "</label>" +
           "<label>Entry " + inp("price", numVal(e.price), "", i) + "</label>" +
-          "<label>SL " + inp("sl", numVal(e.sl), "", i) + "</label>" +
+          "<label>SL " + inp("sl", numVal(e.sl), "blank = 100 pips", i) + "</label>" +
           (e.ladder ? "" : "<label>TP " + inp("tp", numVal(e.tp), "", i) + "</label>") +
         "</div>" +
         '<div class="ot-row"><span class="label">SL placed at</span><div class="bt-chips">' + chips("slAt", OT_SLAT, e.slAt, i) + "</div>" +
@@ -5868,7 +5885,7 @@
           '<td class="' + rCls(tot / v.length) + '">' + fmtR(Math.round(tot / v.length * 100) / 100) + '</td><td class="' + rCls(tot) + '">' + fmtR(Math.round(tot * 100) / 100) + "</td></tr>";
       }
       var with5 = lr.filter(function(r){ return r.c.withBias === "With the bias"; });
-      return '<div class="bt-break"><h3>5 positions vs 1 position to +200</h3><div class="hint">Same trades, same entry and SL. 1 position = held to +200 with BE at +50.</div><div class="mini-scroll"><table class="mini-table">' +
+      return '<div class="bt-break"><h3>5 positions vs 1 position to +200</h3><div class="hint">Same trades, same entry and SL. 1 position = held to +200 with BE at +50. ' + (otRBasis() === "100" ? "R on the 100-pip size." : "R on the actual SL.") + '</div><div class="mini-scroll"><table class="mini-table">' +
         "<thead><tr><th></th><th>Trades</th><th>In profit</th><th>BE</th><th>Avg R</th><th>Total R</th></tr></thead><tbody>" +
         line("5 positions (ladder)", "r") + line("1 position to +200", "r1") + "</tbody></table></div></div>";
     }
@@ -5889,6 +5906,8 @@
         return '<button type="button" class="bt-chip' + (mode === x[0] ? " on" : "") + '" data-m="' + x[0] + '">' + x[1] + "</button>";
       }).join("") + '<span class="ot-sep"></span>' + [["", "All sessions"], ["Asia", "Asia"], ["London", "London"], ["NY", "New York"], ["NYPM", "NY PM"]].map(function(x){
         return '<button type="button" class="bt-chip' + (filter === x[0] ? " on" : "") + '" data-f="' + x[0] + '">' + x[1] + "</button>";
+      }).join("") + '<span class="ot-sep"></span>' + [["100", "R on the 100-pip size"], ["sl", "R on the actual SL"]].map(function(x){
+        return '<button type="button" class="bt-chip' + (otRBasis() === x[0] ? " on" : "") + '" data-rb="' + x[0] + '">' + x[1] + "</button>";
       }).join("");
       var sessions = log().filter(function(s){ return otReviewed(s) && (!filter || s.session === filter) && modeOk(s); });
       var noSetup = sessions.filter(function(s){ return s.noSetup; });
@@ -5900,7 +5919,7 @@
         statCard("otRate", "Setup rate", sessions.length ? fmtPct(withTrade / sessions.length) : "—", "sessions with a trade") +
         statCard("otN", "Trades", String(s.n), s.tp + " TP · " + s.sl + " SL · " + s.be + " BE") +
         statCard("otWin", "Win rate", fmtPct(s.win), "trades closed in profit") +
-        statCard("otAvg", "Avg R per trade", '<span class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + "</span>", "expectancy") +
+        statCard("otAvg", "Avg R per trade", '<span class="' + rCls(s.avgR) + '">' + fmtR(s.avgR) + "</span>", "expectancy · " + (otRBasis() === "100" ? "on the 100-pip size" : "on the actual SL")) +
         statCard("otTot", "Total R", '<span class="' + rCls(s.totR) + '">' + fmtR(s.totR) + "</span>") +
         statCard("otPerSess", "Avg R per session", sessions.length && s.totR !== null ? fmtR(s.totR / sessions.length) : "—", "counting no-setup sessions as 0") +
         statCard("otMax", "Avg max R for", fmtN(s.maxFor, 1), "how far trades ran — held vs TP") +
@@ -5968,6 +5987,7 @@
     }
     $("ot-filter").addEventListener("click", function(ev){
       var m = ev.target.closest("[data-m]"); if(m){ mode = m.dataset.m; renderStats(); return; }
+      var rb = ev.target.closest("[data-rb]"); if(rb){ settings.orbRBasis = rb.dataset.rb; saveSettings(); renderStats(); return; }
       var b = ev.target.closest("[data-f]"); if(!b) return;
       filter = b.dataset.f; renderStats();
     });
@@ -6071,20 +6091,20 @@
     $("ot-csv").addEventListener("click", function(){
       var head = ["Date", "Day", "Session", "Entry", "Taken or missed", "ORB high", "ORB low", "Midline", "Range (pips)", "Range size", "Inside the range", "First break", "Break time", "First break held?", "Back inside at", "4H", "1H", "30M", "15M", "Bias", "4H order", "1H order", "30M order", "15M order",
         "Result", "No-setup reason", "Grade", "Setup", "Setup notes", "Entry trigger", "Trigger notes", "Direction", "Entry TF", "Entry time", "Entry price", "SL", "TP", "SL placed at", "SL notes", "Target", "Target notes", "Exit (if closed early)", "SL moves", "Last SL",
-        "Planned R", "R", "Positions", "TPs hit", "R if 1 position to +200", "Gold broke ORB", "XAG", "XAUEUR", "SMT setup", "SMT direction", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Result notes", "Day type", "Notes"];
+        "Planned R (100-pip size)", "Planned R (actual SL)", "R (100-pip size)", "R (actual SL)", "Positions", "TPs hit", "R if 1 position to +200 (100-pip size)", "R if 1 position to +200 (actual SL)", "SL pips", "Gold broke ORB", "XAG", "XAUEUR", "SMT setup", "SMT direction", "Price vs midline", "With first break?", "Max R for", "Max R against", "Why missed", "Result notes", "Day type", "Notes"];
       var out = [head];
       log().filter(otReviewed).sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : OT_SESSIONS.indexOf(a.session) - OT_SESSIONS.indexOf(b.session); }).forEach(function(s){
         var c0 = orbCalc(s, null, pip()), day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(s.date).getDay()];
         var base = [s.date, day, s.session];
         var box = [s.high, s.low, c0.mid === null ? "" : c0.mid.toFixed(2), c0.rangePips === null ? "" : Math.round(c0.rangePips), c0.size, s.inRange, s.firstBreak, s.breakTime, s.held, s.failTime, s.h4, s.h1, s.m30, s.m15, c0.biasLabel, s.h4o, s.h1o, s.m30o, s.m15o];
         var tail = [s.dayType, s.notes];
-        if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(34).fill(""), tail));
+        if(s.noSetup) out.push(base.concat(["1st", s.live ? "Live" : "Backtest"], box, ["No setup", s.reason], new Array(38).fill(""), tail));
         var n = 0;
         s.entries.forEach(function(e){
           if(!e.result || (s.noSetup && !e.missed)) return;
           var c = orbCalc(s, e, pip());
           out.push(base.concat([e.missed ? "Missed" : ["1st", "2nd", "3rd"][n] || (n + 1) + "th", orbKind(s, e)], box, [e.result, "", e.grade, e.setup, e.setupNote, e.trigger, e.triggerNote, e.dir, e.tf, e.time, e.price, e.sl, e.tp, e.slAt, e.slNote, e.target, e.tpNote, e.exit,
-            orbStepsText(e), c.lastSl, c.plannedR, c.r, e.ladder ? "5" : "1", e.hits === null ? "" : e.hits, c.ladder ? c.r1 : "", e.xauBreak, e.xagBreak, e.eurBreak, c.smt ? c.smt.type : "", c.smt ? c.smt.dir : "", c.vsMid, c.withBreak, e.maxFor, e.maxAgainst, e.missedWhy, e.resultNote], tail));
+            orbStepsText(e), c.lastSl, c.plannedR100, c.plannedRSl, c.r100, c.rSl, e.ladder ? "5" : "1", e.hits === null ? "" : e.hits, c.ladder ? c.r1_100 : "", c.ladder ? c.r1Sl : "", c.riskPips === null ? "" : Math.round(c.riskPips), e.xauBreak, e.xagBreak, e.eurBreak, c.smt ? c.smt.type : "", c.smt ? c.smt.dir : "", c.vsMid, c.withBreak, e.maxFor, e.maxAgainst, e.missedWhy, e.resultNote], tail));
           if(!e.missed) n++;
         });
       });
