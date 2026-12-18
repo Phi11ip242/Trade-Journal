@@ -5555,9 +5555,8 @@
         '<div class="ot-row"><div class="bt-chips">' +
           '<button type="button" class="bt-chip' + (!s.live ? " on" : "") + '" data-act="mode" data-v="bt">Backtest (replay)</button>' +
           '<button type="button" class="bt-chip ot-live-chip' + (s.live ? " on" : "") + '" data-act="mode" data-v="live">Live</button></div></div>' +
-        '<div class="ot-step">0 · Bias before the open <span class="hint">(EMA 25/50/100/200 order: Up = 25&gt;50&gt;100&gt;200 with price above the 25; Down = the reverse)</span></div>' +
-        OT_BIAS_KEYS.map(function(k){ return emaOrderRow(k[0], k[1], s[k[0] + "o"], chips(k[0], OT_BIAS_TF, s[k[0]])); }).join("") +
-        '<div class="ot-row ot-bias" data-calc="bias">' + biasText(s) + "</div>" +
+        // EMA bias logging dropped (18 Dec 2026): the coded backtest works the EMA order out from the data instead.
+        // Bias already logged stays stored and in the CSV.
         '<div class="ot-step">1 · The box <span class="hint">(first 15-min candle, wicks included)</span></div>' +
         '<div class="ot-box">' +
           '<label>ORB high ' + inp("high", numVal(s.high), "e.g. 2652.40") + "</label>" +
@@ -6023,8 +6022,6 @@
         table("SMT setup", rows, function(r){ return r.c.smt ? r.c.smt.type : ""; }, ["Continuation (all 3 broke)", "SMT failure (reversal)"]) +
         table("SMT failure — which metal didn't break", rows.filter(function(r){ return r.c.smt && r.c.smt.failed; }), function(r){ return r.c.smt.failed; }, ["XAG", "XAUEUR", "XAG + XAUEUR"]) +
         table("Followed the SMT read?", rows, function(r){ return r.c.withSmt; }, ["Followed the SMT read", "Against the SMT read"]) +
-        table("With or against the EMA bias — check at 50 taken trades (" + Math.min(rows.length, 50) + "/50)", rows, function(r){ return r.c.withBias; }, ["With the bias", "Against the bias", "No bias"]) +
-        table("Bias strength", rows, function(r){ return r.c.biasLabel; }, ["Buy A", "Buy B", "Sell A", "Sell B", "Mixed (C)"]) +
         table("Setup", rows, function(r){ return otSetupOf(r.e); }, OT_SETUP_PICK) +
         table("Entry trigger (which side gold broke)", rows, function(r){ return r.e.xauBreak ? "5M BCC " + (r.e.xauBreak === "High" ? "above the ORB high" : "below the ORB low") : ""; }, ["5M BCC above the ORB high", "5M BCC below the ORB low"]) +
         table("By trade number in the session (by entry time)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
