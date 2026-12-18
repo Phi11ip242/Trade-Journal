@@ -5439,6 +5439,15 @@
   }
   function otEntryUsed(e){ return !!(e.dir || e.setup || e.trigger || e.tf || e.time || e.price !== null || e.sl !== null || e.tp !== null || e.slAt || e.target || e.result || e.exit !== null || e.maxFor !== null || e.maxAgainst !== null || e.grade || (e.steps && e.steps.length)); }
   // Not-taken entries (kept out of the real stats): outside the session times, or a break while already in a trade.
+  // Which trade of the session this is (0 = 1st), counted by entry time among the taken entries, not by the order they were logged.
+  function otRank(s, e){
+    function key(o){ var m = /^(\d{1,2})[:;h.](\d{2})/.exec(o.x.time || ""); return m ? +m[1] * 60 + +m[2] : 10000 + o.i; }
+    var list = s.entries.map(function(x, i){ return { x: x, i: i }; }).filter(function(o){ return !o.x.missed; });
+    list.sort(function(a, b){ return key(a) - key(b) || a.i - b.i; });
+    for(var k = 0; k < list.length; k++) if(list[k].x === e) return k;
+    return 0;
+  }
+  function otOrdinal(k){ return ["1st", "2nd", "3rd"][k] || (k + 1) + "th"; }
   function otSkipName(e){ return e.inTrade ? "Already in a trade" : "Out of session"; }
   function orbKind(s, e){ return (s.live ? "Live" : "Backtest") + " " + (e && e.missed ? otSkipName(e).toLowerCase() : "taken"); }
   function otReviewed(s){ return s.noSetup || s.entries.some(function(e){ return e.result; }); }
@@ -5579,7 +5588,7 @@
       return '<textarea class="ot-note" data-k="' + k + '" data-e="' + i + '" rows="1" placeholder="' + ph + '">' + escapeHtml(e[k] || "") + "</textarea>";
     }
     function entryBlock(s, e, i){
-      var label = (s.live ? "Live · " : "") + (e.missed ? otSkipName(e) : (["1st", "2nd", "3rd"][i] || (i + 1) + "th") + " entry");
+      var label = (s.live ? "Live · " : "") + (e.missed ? otSkipName(e) : otOrdinal(otRank(s, e)) + " entry");
       var setup = otSetupOf(e);
       // Notes typed in the old boxes (setup / trigger / SL / target / why missed) stay visible here.
       var old = [e.setupNote, e.triggerNote, e.slNote, e.tpNote, e.missedWhy].filter(function(x){ return x && String(x).trim(); });
@@ -5849,7 +5858,7 @@
         var n = 0;
         s.entries.forEach(function(e){
           if(!e.result || !!e.missed !== !!missed) return;
-          rows.push({ s: s, e: e, n: n++, c: orbCalc(s, e, pip()) });
+          rows.push({ s: s, e: e, n: e.missed ? n++ : otRank(s, e), c: orbCalc(s, e, pip()) });
         });
       });
       var ord = { Asia: 0, London: 1, NY: 2, NYPM: 3 };
@@ -5929,6 +5938,17 @@
           "Most losses in a row (BE doesn't break a streak). Expect longer ones over time") +
         "</div>";
     }
+    // Max trades per session: only the first 1, 2 or 3 taken trades of each session (by entry time) vs all of them.
+    function capCompare(rows){
+      if(!rows.some(function(r){ return r.n >= 1; })) return "";
+      function line(name, cap){
+        var t = summary(rows.filter(function(r){ return r.n < cap; }));
+        return "<tr><td>" + name + "</td><td>" + t.n + "</td><td>" + fmtPct(t.win) + '</td><td class="' + rCls(t.avgR) + '">' + fmtR(t.avgR) + '</td><td class="' + rCls(t.totR) + '">' + fmtR(t.totR) + "</td></tr>";
+      }
+      return '<div class="bt-break"><h3>Max trades per session</h3><div class="hint">Only the first 1, 2 or 3 trades of each session (by entry time), vs taking them all.</div><div class="mini-scroll"><table class="mini-table">' +
+        "<thead><tr><th></th><th>Trades</th><th>Win %</th><th>Avg R</th><th>Total R</th></tr></thead><tbody>" +
+        line("1 per session", 1) + line("Max 2", 2) + line("Max 3", 3) + line("All taken", Infinity) + "</tbody></table></div></div>";
+    }
     // One trade at a time (what you took) vs also taking every break that came while already in a trade.
     function everyBreak(rows, irows){
       if(!irows.length) return "";
@@ -5986,7 +6006,7 @@
       var reasonKeys = OT_REASONS.concat(["—"]).filter(function(k){ return reasons[k]; });
       $("ot-breakdowns").innerHTML = (rows.length || noSetup.length || mrows.length ?
         (filter ? "" : table("By session", rows, function(r){ return otName(r.s.session); }, ["Asia", "London", "New York", "NY PM"])) +
-        ladderCompare(rows) + everyBreak(rows, irows) +
+        ladderCompare(rows) + capCompare(rows) + everyBreak(rows, irows) +
         table("SMT setup", rows, function(r){ return r.c.smt ? r.c.smt.type : ""; }, ["Continuation (all 3 broke)", "SMT failure (reversal)"]) +
         table("SMT failure — which metal didn't break", rows.filter(function(r){ return r.c.smt && r.c.smt.failed; }), function(r){ return r.c.smt.failed; }, ["XAG", "XAUEUR", "XAG + XAUEUR"]) +
         table("Followed the SMT read?", rows, function(r){ return r.c.withSmt; }, ["Followed the SMT read", "Against the SMT read"]) +
@@ -5994,7 +6014,7 @@
         table("Bias strength", rows, function(r){ return r.c.biasLabel; }, ["Buy A", "Buy B", "Sell A", "Sell B", "Mixed (C)"]) +
         table("Setup", rows, function(r){ return otSetupOf(r.e); }, OT_SETUP_PICK) +
         table("Entry trigger (which side gold broke)", rows, function(r){ return r.e.xauBreak ? "5M BCC " + (r.e.xauBreak === "High" ? "above the ORB high" : "below the ORB low") : ""; }, ["5M BCC above the ORB high", "5M BCC below the ORB low"]) +
-        table("By entry number (is one-and-done better?)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
+        table("By trade number in the session (by entry time)", rows, function(r){ return ["1st", "2nd", "3rd"][r.n] || "4th+"; }, ["1st", "2nd", "3rd", "4th+"]) +
         table("SL at", rows, function(r){ return otSlAt(r.c); }, ["Structure", "100 pips", "Past 100 pips"]) +
         table("Range size (pips)", rows, function(r){ return r.c.size; }, OT_SIZES) +
         table("Price vs midline at entry", rows, function(r){ return r.c.vsMid; }, ["Above", "Below"]) +
@@ -6079,7 +6099,7 @@
           if(!e.result || (s.noSetup && !e.missed)) return;
           var c = orbCalc(s, e, pip());
           var notes = [e.resultNote, e.setupNote, e.triggerNote, e.slNote, e.tpNote, e.missedWhy].filter(function(x){ return x && String(x).trim(); }).join(" | ");
-          out.push(base.concat([e.missed ? otSkipName(e) : ["1st", "2nd", "3rd"][n] || (n + 1) + "th", orbKind(s, e)], box, [e.result, "", otSetupOf(e),
+          out.push(base.concat([e.missed ? otSkipName(e) : otOrdinal(otRank(s, e)), orbKind(s, e)], box, [e.result, "", otSetupOf(e),
             e.xauBreak ? "5M BCC " + (e.xauBreak === "High" ? "above the ORB high" : "below the ORB low") : "", e.xagBreak, e.eurBreak, c.smt ? c.smt.type : "", c.smt ? c.smt.dir : "",
             e.dir, e.tf, e.time, e.price, e.sl, c.riskPips === null ? "" : Math.round(c.riskPips), otSlAt(c), e.ladder ? "" : e.tp, e.ladder ? "5" : "1", e.hits === null ? "" : e.hits, e.exit,
             c.plannedR100, c.plannedRSl, c.r100, c.rSl, c.ladder ? c.r1_100 : "", c.ladder ? c.r1Sl : "", c.ladder ? c.r2_100 : "", c.vsMid, notes], tail));
