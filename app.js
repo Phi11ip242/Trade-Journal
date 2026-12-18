@@ -918,9 +918,11 @@
     // backup) had one deposit for the whole journal: that becomes AvaTrade,
     // with Kudo added empty.
     var accounts = Array.isArray(s.accounts) ? s.accounts.filter(function(a){ return a && typeof a === "object"; }).map(function(a){
-      var dep = num(a.startingDeposit), adj = num(a.adjustment);
+      var dep = num(a.startingDeposit), adj = num(a.adjustment), com = num(a.commission);
       return { id: str(a.id) || makeId(), name: str(a.name).trim() || "Account",
-        startingDeposit: dep === null ? 0 : dep, adjustment: adj === null ? 0 : adj };
+        startingDeposit: dep === null ? 0 : dep, adjustment: adj === null ? 0 : adj,
+        // Broker commission in $ per 1 lot, open + close together (MTrading M.Pro: 4). Taken off each closed trade's P/L.
+        commission: com === null || com < 0 ? 0 : com };
     }) : [];
     if(!accounts.length){
       accounts = DEFAULT_ACCOUNTS.map(function(a){ return Object.assign({}, a); });
@@ -1091,12 +1093,17 @@
     // Open until they have a close, as before.
     var isOpen = t.status === "Open" || closes.length === 0;
     var slPips = pips(t.direction, t.entry, t.stopLoss, spec.pipSize);
+    // Commission: the account's $ per lot (round trip) × the lots closed. 0 on accounts without one (e.g. AvaTrade).
+    var acc = accountById(settings, accountIdOf(t, settings));
+    var fee = acc && acc.commission ? round2(acc.commission * (clean(lots) || 0)) : 0;
     return {
       spec: spec,
       isOpen: isOpen,
       closes: closes,
       lots: clean(lots),
-      pl: isOpen ? null : round2(sum),
+      commission: fee,
+      grossPl: isOpen ? null : round2(sum),
+      pl: isOpen ? null : round2(sum - fee),
       slPips: slPips,
       stopDistance: slPips === null ? null : Math.abs(slPips)
     };
@@ -3200,7 +3207,8 @@
       "Closed needs at least one close, each with a price and lots.";
     elClosesEmpty.hidden = rows.length > 0;
     elCloseTotals.innerHTML = rows.length === 0 ? "" :
-      "Total: " + fmtLots(calc.lots) + " lots · " + (hasDir ? fmtMoney(calc.pl) : "—");
+      "Total: " + fmtLots(calc.lots) + " lots · " + (hasDir ? fmtMoney(calc.pl) : "—") +
+      (hasDir && calc.commission > 0 && calc.pl !== null ? ' <span class="hint">(after ' + escapeHtml(fmtUsd(calc.commission)) + " commission)</span>" : "");
   }
 
   // Target and R levels for a planned R:R: where 1R (the usual BE point),
@@ -4350,6 +4358,7 @@
         '<div class="field"><label>Account</label><input type="text" class="a-name" value="' + escapeHtml(a.name) + '" aria-label="Account name"></div>' +
         '<div class="field"><label>Starting deposit ($)</label><input type="number" step="any" inputmode="decimal" class="a-dep" value="' + a.startingDeposit + '"></div>' +
         '<div class="field"><label>Adjustment ($)</label><input type="number" step="any" inputmode="decimal" class="a-adj" value="' + a.adjustment + '"></div>' +
+        '<div class="field"><label>Commission ($ per lot, round trip)</label><input type="number" step="any" inputmode="decimal" class="a-com" value="' + (a.commission || 0) + '"></div>' +
         '<button type="button" class="p-remove a-remove" aria-label="Remove ' + escapeHtml(a.name) + '"' +
           (only ? ' disabled title="At least one account is needed"' : used ? ' title="Delete this account and everything on it"' : ' title="Remove this account"') + ">&times;</button>" +
         confirmBox +
@@ -4384,6 +4393,10 @@
       if(ev.target.classList.contains("a-dep")){
         if(n < 0) return showErr(elAcctError, "The starting deposit can't be below 0.");
         a.startingDeposit = n;
+      }else if(ev.target.classList.contains("a-com")){
+        if(n < 0) return showErr(elAcctError, "Commission can't be below 0.");
+        a.commission = n;
+        afterAccountChange(); renderTable(); return;
       }else a.adjustment = n;
     }
     afterAccountChange();
@@ -4417,7 +4430,7 @@
     var name = elAcctNew.value.trim();
     if(!name) return showErr(elAcctError, "Type the account name first.");
     if(nameTaken(settings.accounts, name, "")) return showErr(elAcctError, name + " is already an account.");
-    settings.accounts.push({ id: makeId(), name: name, startingDeposit: 0, adjustment: 0 });
+    settings.accounts.push({ id: makeId(), name: name, startingDeposit: 0, adjustment: 0, commission: 0 });
     elAcctNew.value = "";
     showErr(elAcctError, "");
     afterAccountChange();
