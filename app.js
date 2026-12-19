@@ -266,6 +266,7 @@
       orbIdeas: null,                     // ORB Tester test ideas; null = the starter list
       orbRules: null,                     // ORB Tester rules; null = ORB rules v1
       emaLog: [],                         // EMA Tester: one record per day (London open to New York close)
+      sysLog: [],                         // Systems tab: one record per system trade (Gold 30 / Late Fade / Evening Fade)
       orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
       hiddenTabs: HIDE_TABS_DEFAULT.slice(), // tabs hidden from the tab bar (Settings → Tabs)
       emaNotes: "",                       // EMA Tester: free notes / rules in progress
@@ -295,7 +296,7 @@
 
   // Tabs that can be hidden while focusing on one thing (Settings → Tabs).
   // Hidden on 14 Dec 2026 to focus on the SMC backtest; nothing is deleted.
-  var HIDEABLE_TABS = [["orb", "ORB Tester"], ["ema", "EMA Tester"], ["backtest", "Backtest (SMC)"], ["review", "Day Review"]];
+  var HIDEABLE_TABS = [["systems", "Systems"], ["orb", "ORB Tester"], ["ema", "EMA Tester"], ["backtest", "Backtest (SMC)"], ["review", "Day Review"]];
   // 16 Dec 2026: focus switched to ORB + EMA, so the SMC Backtest and Day Review are hidden.
   var HIDE_TABS_DEFAULT = ["backtest", "review"];
   var TABS_V = 2;
@@ -959,6 +960,7 @@
     d.orbIdeas = normalizeOrbIdeas(s.orbIdeas);
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
+    d.sysLog = normalizeSysLog(s.sysLog);
     d.tabsV = TABS_V;
     d.hiddenTabs = Array.isArray(s.hiddenTabs) && (Number(s.tabsV) || 0) >= TABS_V ? s.hiddenTabs.filter(function(x){ return HIDEABLE_TABS.some(function(t){ return t[0] === x; }); }) : HIDE_TABS_DEFAULT.slice();
     d.orbShow = Array.isArray(s.orbShow) ? s.orbShow.filter(function(x){ return ["Asia", "London", "NY", "NYPM"].indexOf(x) >= 0; }) : null;
@@ -6649,6 +6651,228 @@
       if(!curDate){ var d = new Date(); while(d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1); curDate = fmtDateLocal(d); }
       renderDay(); renderStats();
     };
+  })();
+
+  // ---------- Systems tab (19 Dec 2026) ----------
+  // Forward test of the three coded gold systems. One record per trade in settings.sysLog.
+  var SY_SYSTEMS = [
+    { key: "G30", name: "Gold 30", orb: 30, offset: 0, kind: "with", tested: { avg: 0.227, win: 73.5, perYear: 36 },
+      what: "30-minute ORB at the New York open. Trade the break in the bias direction." },
+    { key: "LF", name: "Gold Late Fade", orb: 15, offset: 60, kind: "fade", tested: { avg: 0.195, win: 72.1, perYear: 37 },
+      what: "15-minute ORB one hour after the open. Up-bias: buy a close below the ORB. Down-bias: sell a close above it." },
+    { key: "EF", name: "Gold Evening Fade", orb: 15, offset: 120, kind: "fade", tested: { avg: 0.190, win: 76.1, perYear: 38 },
+      what: "Same as Late Fade, on a 15-minute ORB two hours after the open." }
+  ];
+  var SY_TESTED_ALL = { avg: 0.178, win: 73.4, perYear: 88 };
+  var SY_MODES = ["Backtest", "Forward test", "Live"];
+  var SY_RESULTS = [["Straight SL", -1], ["TP1 then BE", 0.1], ["TP2 then BE", 0.3], ["TP3 then BE", 0.6],
+    ["TP4, runner out at +100", 1.2], ["TP4, runner out at +150", 1.3], ["TP4, runner out at +200", 1.4], ["TP5 (+500)", 2], ["Closed early", null]];
+  function syResultNames(){ return SY_RESULTS.map(function(r){ return r[0]; }); }
+  function normalizeSysEntry(e){
+    e = e && typeof e === "object" ? e : {};
+    var pick = function(list, v){ return list.indexOf(v) >= 0 ? v : ""; };
+    var tm = /^(\d{2}):(\d{2})$/.exec(str(e.candle));
+    return { id: str(e.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(e.date)) ? e.date : todayStr(),
+      system: pick(SY_SYSTEMS.map(function(x){ return x.name; }), e.system), mode: pick(SY_MODES, e.mode) || "Backtest",
+      bias: pick(["Up", "Down"], e.bias), aligned: e.aligned === true, orbHigh: num(e.orbHigh), orbLow: num(e.orbLow),
+      candle: tm ? e.candle : "", entry: num(e.entry), result: pick(syResultNames(), e.result), earlyR: num(e.earlyR),
+      skipped: e.skipped === true, rulesOk: e.rulesOk === true, notes: str(e.notes).slice(0, 4000),
+      createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || 0 };
+  }
+  function normalizeSysLog(v){ return (Array.isArray(v) ? v : []).slice(0, 5000).map(normalizeSysEntry); }
+  // US summer time (New York): second Sunday in March to the first Sunday in November.
+  function syUsSummer(date){
+    var d = parseLocalDate(date), y = d.getFullYear();
+    var nth = function(month, n){ var x = new Date(y, month, 1); x.setDate(1 + (7 - x.getDay()) % 7 + 7 * (n - 1)); return x; };
+    return d >= nth(2, 2) && d < nth(10, 1);
+  }
+  function syHm(min){ min = ((min % 1440) + 1440) % 1440; return (min < 600 ? "0" : "") + Math.floor(min / 60) + ":" + (min % 60 < 10 ? "0" : "") + (min % 60); }
+  function syTimes(sys, date){
+    var open = (syUsSummer(date) ? 15 * 60 + 30 : 16 * 60 + 30) + sys.offset;
+    return { start: syHm(open), end: syHm(open + sys.orb), first: syHm(open + sys.orb), last: syHm(open + 175), startMin: open };
+  }
+  function sySys(name){ return SY_SYSTEMS.filter(function(x){ return x.name === name; })[0] || null; }
+  function syDir(e){ return e.bias === "Up" ? "Buy" : e.bias === "Down" ? "Sell" : ""; }
+  function syR(e){
+    var r = SY_RESULTS.filter(function(x){ return x[0] === e.result; })[0];
+    if(!r) return null;
+    return r[1] === null ? e.earlyR : r[1];
+  }
+  // What the entered numbers say about the rules: warnings, not blocks.
+  function syChecks(e){
+    var out = [], sys = sySys(e.system);
+    if(!sys) return out;
+    var t = syTimes(sys, e.date);
+    if(e.candle){
+      var m = +e.candle.slice(0, 2) * 60 + +e.candle.slice(3);
+      if(m < t.startMin + sys.orb || m > t.startMin + 175) out.push("Trigger candle " + e.candle + " is outside the window (" + t.first + " to " + t.last + " on this date).");
+      else if(m % 5) out.push("Trigger candles are 5M candles: the label should end in 0 or 5.");
+    }
+    if(e.bias && e.entry !== null && e.orbHigh !== null && e.orbLow !== null){
+      if(e.orbHigh <= e.orbLow) out.push("ORB high should be above the ORB low.");
+      else {
+        var buy = e.bias === "Up";
+        var ok = sys.kind === "with" ? (buy ? e.entry > e.orbHigh : e.entry < e.orbLow) : (buy ? e.entry < e.orbLow : e.entry > e.orbHigh);
+        if(!ok) out.push(sys.kind === "with" ? (buy ? "Gold 30 buys a close ABOVE the ORB high." : "Gold 30 sells a close BELOW the ORB low.")
+          : (buy ? sys.name + " buys a close BELOW the ORB low (against the up-bias)." : sys.name + " sells a close ABOVE the ORB high (against the down-bias)."));
+      }
+    }
+    if(e.bias && !e.aligned) out.push("Tick that all four timeframes lined up — if they didn't, there's no trade.");
+    return out;
+  }
+  function syStats(list){
+    var rs = list.map(syR).filter(function(r){ return r !== null; });
+    var n = rs.length, tot = 0, peak = 0, dd = 0, run = 0, worst = 0, win = 0, sl = 0;
+    rs.forEach(function(r){ tot += r; peak = Math.max(peak, tot); dd = Math.max(dd, peak - tot); if(r > 0.05){ win++; run = 0; } else if(r < -0.5){ sl++; run++; worst = Math.max(worst, run); } });
+    var ok = list.filter(function(e){ return e.rulesOk; }).length;
+    return { n: n, tot: tot, avg: n ? tot / n : null, win: n ? 100 * win / n : null, sl: n ? 100 * sl / n : null, dd: dd, streak: worst, rules: list.length ? 100 * ok / list.length : null };
+  }
+
+  (function(){
+    function $(id){ return document.getElementById(id); }
+    var view = $("view-systems"); if(!view) return;
+    var mode = "", editId = "", armed = "", draft = null;
+    function log(){ return settings.sysLog || (settings.sysLog = []); }
+    function fmtR(v){ return v === null || v === undefined ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
+    function rCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
+    function pc(v){ return v === null ? "—" : v.toFixed(0) + "%"; }
+    function chips(g, items, sel){
+      return items.map(function(it){
+        var on = String(sel) === String(it);
+        return '<button type="button" class="bt-chip' + (on ? " on" : "") + (g === "result" ? (it === "Straight SL" ? " ot-sl" : "") : "") + '" aria-pressed="' + on + '" data-g="' + g + '" data-v="' + escapeHtml(it) + '">' + escapeHtml(it) + "</button>";
+      }).join("");
+    }
+    function inp(k, val, ph, im){ return '<input type="text" inputmode="' + (im || "decimal") + '" data-k="' + k + '" value="' + escapeHtml(val === null || val === undefined ? "" : String(val)) + '" placeholder="' + escapeHtml(ph || "") + '">'; }
+    function fresh(){ var last = log().slice(-1)[0]; return normalizeSysEntry({ date: last ? last.date : todayStr(), mode: last ? last.mode : "Backtest", system: last ? last.system : "" }); }
+    function cur(){ if(!draft) draft = fresh(); return draft; }
+
+    function renderCards(){
+      var date = cur().date, summer = syUsSummer(date);
+      $("sy-cards").innerHTML = SY_SYSTEMS.map(function(sys){
+        var t = syTimes(sys, date);
+        return '<div class="sy-card"><h3>' + escapeHtml(sys.name) + '</h3><div class="sy-what">' + escapeHtml(sys.what) + "</div>" +
+          '<table class="mini-table"><tbody><tr><td>Bias check + ORB start</td><td>' + t.start + "</td></tr><tr><td>ORB end</td><td>" + t.end + "</td></tr>" +
+          "<tr><td>Trigger candles</td><td>" + t.first + " – " + t.last + '</td></tr></tbody></table>' +
+          '<div class="sy-tested">Tested: ' + fmtR(sys.tested.avg) + " a trade · TP1 hit " + sys.tested.win + "% · ~" + sys.tested.perYear + " trades a year</div></div>";
+      }).join("") + '<div class="hint">Times shown for ' + escapeHtml(date) + " (US " + (summer ? "summer" : "winter") + " time).</div>";
+    }
+
+    function renderForm(){
+      var e = cur(), sys = sySys(e.system), r = syR(e), dir = syDir(e), P = 0.1;
+      var lv = function(p){ return e.entry === null || !dir ? "—" : (Math.round((e.entry + (dir === "Buy" ? 1 : -1) * p * P) * 100) / 100).toFixed(2); };
+      var t = sys ? syTimes(sys, e.date) : null;
+      var warns = syChecks(e);
+      $("sy-form-title").textContent = editId ? "Edit system trade" : "Log a system trade";
+      $("sy-form").innerHTML =
+        '<div class="grid">' +
+          '<div class="field"><label>Date</label><input type="date" data-k="date" value="' + escapeHtml(e.date) + '"></div>' +
+          '<div class="field"><label>Type</label><div class="bt-chips">' + chips("mode", SY_MODES, e.mode) + "</div></div>" +
+        "</div>" +
+        '<div class="field field-gap"><label>System</label><div class="bt-chips">' + chips("system", SY_SYSTEMS.map(function(x){ return x.name; }), e.system) + "</div>" +
+          (t ? '<div class="hint">ORB ' + t.start + "–" + t.end + " · bias check at " + t.start + " · trigger candles " + t.first + " to " + t.last + "</div>" : "") + "</div>" +
+        '<div class="field field-gap"><label>Bias at the ORB open</label><div class="bt-chips">' + chips("bias", ["Up", "Down"], e.bias) + "</div>" +
+          '<label class="check-row"><input type="checkbox" data-k="aligned"' + (e.aligned ? " checked" : "") + "> 4H, 1H, 30M and 15M all in perfect EMA order, price beyond the 25</label></div>" +
+        '<div class="grid field-gap">' +
+          '<div class="field"><label>ORB high</label>' + inp("orbHigh", e.orbHigh, "e.g. 4153.70") + "</div>" +
+          '<div class="field"><label>ORB low</label>' + inp("orbLow", e.orbLow, "e.g. 4147.27") + "</div>" +
+          '<div class="field"><label>Trigger candle (5M label)</label>' + inp("candle", e.candle, t ? t.first : "16:45", "numeric") + "</div>" +
+          '<div class="field"><label>Entry (the candle\u2019s close)' + (dir ? " — " + dir : "") + "</label>" + inp("entry", e.entry, "price") + "</div>" +
+        "</div>" +
+        '<div class="sy-levels field-gap" data-calc="1">' + (dir && e.entry !== null ? "SL " + lv(-100) + " · TP1 " + lv(50) + " · TP2 " + lv(100) + " · TP3 " + lv(150) + " · TP4 " + lv(200) + " · TP5 " + lv(500) : "Pick the bias and type the entry to see the SL and TPs.") + "</div>" +
+        (warns.length ? '<div class="warn-list">' + warns.map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("") + "</div>" : "") +
+        '<div class="field field-gap"><label>Result</label><div class="bt-chips">' + chips("result", syResultNames(), e.result) + "</div>" +
+          (e.result === "Closed early" ? '<div class="field field-gap"><label>R when closed (all five parts together, e.g. 0.4 or -0.5)</label>' + inp("earlyR", e.earlyR, "R") + "</div>" : "") +
+          '<div class="sy-r ' + rCls(r) + '">' + (r === null ? "" : fmtR(r)) + "</div></div>" +
+        '<label class="check-row field-gap"><input type="checkbox" data-k="rulesOk"' + (e.rulesOk ? " checked" : "") + "> I followed every rule on this one</label>" +
+        '<label class="check-row"><input type="checkbox" data-k="skipped"' + (e.skipped ? " checked" : "") + "> Skipped — already in a trade that wasn't at BE (kept out of the stats)</label>" +
+        '<div class="field field-gap"><label>Notes</label><textarea class="ot-note" data-k="notes" rows="2" placeholder="What you saw, anything you weren\u2019t sure about">' + escapeHtml(e.notes) + "</textarea></div>" +
+        '<div class="form-actions field-gap"><button type="button" class="primary" data-act="save">' + (editId ? "Save changes" : "Add trade") + "</button>" +
+          (editId ? '<button type="button" class="ghost" data-act="new">New trade</button><button type="button" class="ghost danger" data-act="del">' + (armed === "del" ? "Tap again to delete" : "Delete") + "</button>" : "") + "</div>";
+    }
+
+    function renderStats(){
+      var shown = log().filter(function(e){ return !e.skipped && (!mode || e.mode === mode); });
+      $("sy-filter").innerHTML = [["", "All"]].concat(SY_MODES.map(function(m){ return [m, m]; })).map(function(m){
+        return '<button type="button" class="bt-chip' + (mode === m[0] ? " on" : "") + '" data-m="' + escapeHtml(m[0]) + '">' + escapeHtml(m[1]) + "</button>"; }).join("");
+      var rows = SY_SYSTEMS.map(function(sys){ return [sys.name, syStats(shown.filter(function(e){ return e.system === sys.name; })), sys.tested]; });
+      rows.push(["All three", syStats(shown.filter(function(e){ return sySys(e.system); })), SY_TESTED_ALL]);
+      var skipped = log().filter(function(e){ return e.skipped && (!mode || e.mode === mode); });
+      var sk = syStats(skipped);
+      $("sy-stats").innerHTML = '<div class="table-wrap"><table class="mini-table sy-table"><thead><tr><th>System</th><th>Trades</th><th>TP1 hit</th><th>Straight SL</th><th>Avg R</th><th>Tested avg</th><th>Total R</th><th>Max DD</th><th>Worst SL streak</th><th>Rules followed</th></tr></thead><tbody>' +
+        rows.map(function(x){ var s = x[1]; return "<tr" + (x[0] === "All three" ? ' class="sy-total"' : "") + "><td>" + escapeHtml(x[0]) + "</td><td>" + s.n + "</td><td>" + pc(s.win) + " <span class=\"hint\">(" + x[2].win + "%)</span></td><td>" + pc(s.sl) +
+          '</td><td class="' + rCls(s.avg) + '">' + fmtR(s.avg) + "</td><td>" + fmtR(x[2].avg) + '</td><td class="' + rCls(s.tot) + '">' + (s.n ? fmtR(s.tot) : "—") + "</td><td>" + (s.n ? s.dd.toFixed(2) + "R" : "—") + "</td><td>" + s.streak + "</td><td>" + pc(s.rules) + "</td></tr>"; }).join("") +
+        "</tbody></table></div>" +
+        (skipped.length ? '<div class="hint field-gap">Skipped while already in a trade: ' + skipped.length + (sk.n ? " · would have made " + fmtR(sk.tot) + " (" + fmtR(sk.avg) + " a trade)" : "") + "</div>" : "") +
+        '<div class="hint field-gap">Judge a system after about 50 trades, not 10: in the test, runs of 4 straight SLs and flat months were normal.</div>';
+    }
+
+    function renderList(){
+      var list = log().slice().sort(function(a, b){ return a.date === b.date ? (a.candle < b.candle ? 1 : -1) : (a.date < b.date ? 1 : -1); });
+      $("sy-list").innerHTML = list.length ? list.map(function(e){
+        var r = syR(e);
+        return '<button type="button" class="rv-li' + (e.id === editId ? " on" : "") + '" data-id="' + escapeHtml(e.id) + '"><span>' + escapeHtml(e.date + (e.candle ? " " + e.candle : "") + " · " + (e.system || "No system")) + "</span>" +
+          "<span>" + escapeHtml([syDir(e), e.entry !== null ? "@ " + e.entry : "", e.result, e.mode, e.skipped ? "skipped" : ""].filter(Boolean).join(" · ")) +
+          (r === null ? "" : ' · <strong class="' + rCls(r) + '">' + fmtR(r) + "</strong>") + "</span></button>";
+      }).join("") : '<div class="hint">Nothing logged yet. Start with the practice days from the rules doc.</div>';
+    }
+
+    function renderAll(){ renderCards(); renderForm(); renderStats(); renderList(); }
+    var NUMS = { orbHigh: 1, orbLow: 1, entry: 1, earlyR: 1 };
+    view.addEventListener("click", function(ev){
+      var b = ev.target.closest("button"); if(!b || !view.contains(b)) return;
+      if(b.dataset.g){ var e = cur(); e[b.dataset.g] = e[b.dataset.g] === b.dataset.v && b.dataset.g !== "mode" ? "" : b.dataset.v; armed = ""; renderCards(); renderForm(); return; }
+      if(b.dataset.m !== undefined){ mode = b.dataset.m; renderStats(); return; }
+      if(b.dataset.id){ var hit = log().filter(function(x){ return x.id === b.dataset.id; })[0]; if(!hit) return; editId = hit.id; draft = normalizeSysEntry(JSON.parse(JSON.stringify(hit))); armed = ""; renderAll(); $("sy-form").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+      var act = b.dataset.act;
+      if(act === "save"){
+        var d = cur(); d.updatedAt = Date.now();
+        if(editId){ settings.sysLog = log().map(function(x){ return x.id === editId ? normalizeSysEntry(d) : x; }); }
+        else settings.sysLog = log().concat([normalizeSysEntry(d)]);
+        saveSettings(); $("sy-saved").textContent = "✓ Saved";
+        var keep = normalizeSysEntry({ date: d.date, mode: d.mode, system: d.system });
+        editId = ""; draft = keep; armed = ""; renderAll(); return;
+      }
+      if(act === "new"){ editId = ""; draft = fresh(); armed = ""; renderAll(); return; }
+      if(act === "del"){
+        if(armed !== "del"){ armed = "del"; renderForm(); return; }
+        settings.sysLog = log().filter(function(x){ return x.id !== editId; }); saveSettings();
+        editId = ""; draft = fresh(); armed = ""; renderAll(); return;
+      }
+    });
+    $("sy-form").addEventListener("input", function(ev){
+      var tg = ev.target, k = tg.dataset.k; if(!k) return;
+      var e = cur();
+      if(tg.type === "checkbox") e[k] = tg.checked;
+      else if(NUMS[k]) e[k] = num(tg.value.replace(",", "."));
+      else if(k === "candle"){ var m = /^(\d{1,2}):?(\d{2})$/.exec(tg.value.trim()); e.candle = m && +m[1] < 24 && +m[2] < 60 ? (m[1].length < 2 ? "0" : "") + m[1] + ":" + m[2] : ""; }
+      else e[k] = tg.value;
+      if(tg.type === "checkbox" || k === "date"){ renderCards(); renderForm(); return; }
+      refresh();
+    });
+    // Typing keeps the cursor: only the level line, warnings and R are refreshed.
+    function refresh(){
+      var e = cur(), dir = syDir(e), P = 0.1, box = view.querySelector('[data-calc="1"]');
+      var lv = function(p){ return (Math.round((e.entry + (dir === "Buy" ? 1 : -1) * p * P) * 100) / 100).toFixed(2); };
+      if(box) box.textContent = dir && e.entry !== null ? "SL " + lv(-100) + " · TP1 " + lv(50) + " · TP2 " + lv(100) + " · TP3 " + lv(150) + " · TP4 " + lv(200) + " · TP5 " + lv(500) : "Pick the bias and type the entry to see the SL and TPs.";
+      var wl = view.querySelector("#sy-form .warn-list"), warns = syChecks(e);
+      var html = warns.map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("");
+      if(wl){ if(warns.length) wl.innerHTML = html; else wl.remove(); }
+      else if(warns.length && box){ var div = document.createElement("div"); div.className = "warn-list"; div.innerHTML = html; box.insertAdjacentElement("afterend", div); }
+      var rEl = view.querySelector(".sy-r"); if(rEl){ var r = syR(e); rEl.className = "sy-r " + rCls(r); rEl.textContent = r === null ? "" : fmtR(r); }
+    }
+    $("sy-csv").addEventListener("click", function(){
+      var out = [["Date", "Type", "System", "Bias", "All 4 TFs lined up", "ORB high", "ORB low", "Trigger candle", "Direction", "Entry", "SL", "Result", "R", "Followed rules", "Skipped (in a trade)", "Notes"]];
+      log().slice().sort(function(a, b){ return a.date < b.date ? -1 : 1; }).forEach(function(e){
+        var dir = syDir(e);
+        out.push([e.date, e.mode, e.system, e.bias, e.aligned ? "Yes" : "No", e.orbHigh, e.orbLow, e.candle, dir, e.entry,
+          e.entry !== null && dir ? Math.round((e.entry + (dir === "Buy" ? -10 : 10)) * 100) / 100 : "", e.result, syR(e), e.rulesOk ? "Yes" : "No", e.skipped ? "Yes" : "No", e.notes]);
+      });
+      var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
+      var url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      var a = document.createElement("a"); a.href = url; a.download = "systems-" + todayStr() + ".csv";
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+    });
+    renderers.systems = function(){ renderAll(); };
   })();
 
   btnWkPrev.addEventListener("click", function(){ weekOffset--; renderWeekly(); });

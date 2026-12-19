@@ -1414,3 +1414,19 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 #ot-edge{ margin-top: 14px; }
 .ot-edge-title{ font-size: 14px; margin: 4px 0 8px; }
 #ot-edge .stat-card .sub{ white-space: normal; }
+
+/* Systems tab (19 Dec 2026) */
+.sy-cards{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.sy-card{ border: 1px solid var(--line, #2a2f3a); border-radius: 10px; padding: 12px; }
+.sy-card h3{ margin: 0 0 4px; font-size: 16px; }
+.sy-what{ font-size: 13px; opacity: .85; margin-bottom: 8px; }
+.sy-tested{ font-size: 12px; opacity: .75; margin-top: 8px; }
+.sy-cards > .hint{ grid-column: 1 / -1; }
+.sy-rules{ margin: 8px 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.sy-levels{ font-variant-numeric: tabular-nums; font-size: 14px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.04); }
+.sy-r{ font-size: 18px; font-weight: 700; margin-top: 6px; }
+.sy-r.pos{ color: var(--green); } .sy-r.neg{ color: var(--red); }
+.sy-table td, .sy-table th{ white-space: nowrap; }
+.sy-table tr.sy-total td{ font-weight: 700; border-top: 1px solid var(--line, #2a2f3a); }
+#sy-list .rv-li{ grid-template-columns: 1fr; gap: 2px; }
+#view-systems .check-row{ display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin-top: 6px; text-transform: none; letter-spacing: normal; font-weight: 400; }
