@@ -6688,6 +6688,11 @@
     var open = (syUsSummer(date) ? 15 * 60 + 30 : 16 * 60 + 30) + sys.offset;
     return { start: syHm(open), end: syHm(open + sys.orb), first: syHm(open + sys.orb), last: syHm(open + 175), startMin: open };
   }
+  function syTimesHint(sys, date){
+    if(!sys) return "";
+    var t = syTimes(sys, date);
+    return "ORB " + t.start + "–" + t.end + " · bias check at " + t.start + " · trigger candles " + t.first + " to " + t.last;
+  }
   function sySys(name){ return SY_SYSTEMS.filter(function(x){ return x.name === name; })[0] || null; }
   function syDir(e){ return e.bias === "Up" ? "Buy" : e.bias === "Down" ? "Sell" : ""; }
   function syR(e){
@@ -6766,7 +6771,7 @@
           '<div class="field"><label>Type</label><div class="bt-chips">' + chips("mode", SY_MODES, e.mode) + "</div></div>" +
         "</div>" +
         '<div class="field field-gap"><label>System</label><div class="bt-chips">' + chips("system", SY_SYSTEMS.map(function(x){ return x.name; }), e.system) + "</div>" +
-          (t ? '<div class="hint">ORB ' + t.start + "–" + t.end + " · bias check at " + t.start + " · trigger candles " + t.first + " to " + t.last + "</div>" : "") + "</div>" +
+          '<div class="hint" data-sy-times="1">' + syTimesHint(sys, e.date) + "</div></div>" +
         '<div class="field field-gap"><label>Bias at the ORB open</label><div class="bt-chips">' + chips("bias", ["Up", "Down"], e.bias) + "</div>" +
           '<label class="check-row"><input type="checkbox" data-k="aligned"' + (e.aligned ? " checked" : "") + "> At the ORB start, 4H, 1H, 30M and 15M all in perfect EMA order (as on screen, open candles included), price beyond the 25</label></div>" +
         '<div class="grid field-gap">' +
@@ -6839,11 +6844,13 @@
     $("sy-form").addEventListener("input", function(ev){
       var tg = ev.target, k = tg.dataset.k; if(!k) return;
       var e = cur();
+      // Typing a date must not re-draw the form (that moved the cursor out of the box): keep only a full date, update what depends on it.
+      if(k === "date"){ if(/^\d{4}-\d{2}-\d{2}$/.test(tg.value)){ e.date = tg.value; renderCards(); refresh(); } return; }
       if(tg.type === "checkbox") e[k] = tg.checked;
       else if(NUMS[k]) e[k] = num(tg.value.replace(",", "."));
       else if(k === "candle"){ var m = /^(\d{1,2}):?(\d{2})$/.exec(tg.value.trim()); e.candle = m && +m[1] < 24 && +m[2] < 60 ? (m[1].length < 2 ? "0" : "") + m[1] + ":" + m[2] : ""; }
       else e[k] = tg.value;
-      if(tg.type === "checkbox" || k === "date"){ renderCards(); renderForm(); return; }
+      if(tg.type === "checkbox"){ renderCards(); renderForm(); return; }
       refresh();
     });
     // Typing keeps the cursor: only the level line, warnings and R are refreshed.
@@ -6855,6 +6862,7 @@
       var html = warns.map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("");
       if(wl){ if(warns.length) wl.innerHTML = html; else wl.remove(); }
       else if(warns.length && box){ var div = document.createElement("div"); div.className = "warn-list"; div.innerHTML = html; box.insertAdjacentElement("afterend", div); }
+      var th = view.querySelector("[data-sy-times]"); if(th) th.textContent = syTimesHint(sySys(e.system), e.date);
       var rEl = view.querySelector(".sy-r"); if(rEl){ var r = syR(e); rEl.className = "sy-r " + rCls(r); rEl.textContent = r === null ? "" : fmtR(r); }
     }
     $("sy-csv").addEventListener("click", function(){
