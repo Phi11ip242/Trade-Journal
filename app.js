@@ -6687,7 +6687,8 @@
       checks[sys.key] = { bias: bias, off: (Array.isArray(c.off) ? c.off : []).filter(function(t){ return ["15M", "30M", "1H", "4H"].indexOf(t) >= 0; }),
         outcome: ["No bias", "No trigger", "Skipped (in a trade)", "Traded"].indexOf(c.outcome) >= 0 ? c.outcome : (bias === "No bias" ? "No bias" : "") };
     });
-    return { date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? d.date : todayStr(), checks: checks, notes: str(d.notes).slice(0, 4000), updatedAt: Number(d.updatedAt) || 0 };
+    return { date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? d.date : todayStr(), mode: ["Backtest", "Forward test", "Live"].indexOf(d.mode) >= 0 ? d.mode : "Backtest",
+      checks: checks, notes: str(d.notes).slice(0, 4000), updatedAt: Number(d.updatedAt) || 0 };
   }
   function normalizeSysDays(v){ var seen = {}; return (Array.isArray(v) ? v : []).slice(0, 5000).map(normalizeSysDay).filter(function(d){ if(seen[d.date]) return false; seen[d.date] = 1; return true; }); }
   function normalizeSysLog(v){ return (Array.isArray(v) ? v : []).slice(0, 5000).map(normalizeSysEntry); }
@@ -6747,247 +6748,215 @@
   (function(){
     function $(id){ return document.getElementById(id); }
     var view = $("view-systems"); if(!view) return;
-    var mode = "", editId = "", armed = "", draft = null;
+    var date = "", statMode = "", ed = null, tdraft = null, armed = "";
+    var SY_OUT = ["No trigger", "Skipped (in a trade)", "Traded"], SY_TFS = ["15M", "30M", "1H", "4H"];
+    var SHORT = { G30: "Gold 30", LF: "Late Fade", EF: "Evening Fade" };
     function log(){ return settings.sysLog || (settings.sysLog = []); }
-    function fmtR(v){ return v === null || v === undefined ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
+    function days(){ return settings.sysDays || (settings.sysDays = []); }
+    function fmtR(v){ return v === null || v === undefined || isNaN(v) ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
     function rCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
     function pc(v){ return v === null ? "—" : v.toFixed(0) + "%"; }
-    function chips(g, items, sel){
-      return items.map(function(it){
-        var on = String(sel) === String(it);
-        return '<button type="button" class="bt-chip' + (on ? " on" : "") + (g === "result" ? (it === "Straight SL" ? " ot-sl" : "") : "") + '" aria-pressed="' + on + '" data-g="' + g + '" data-v="' + escapeHtml(it) + '">' + escapeHtml(it) + "</button>";
-      }).join("");
+    function sysByKey(k){ return SY_SYSTEMS.filter(function(x){ return x.key === k; })[0]; }
+    function rec(){ var hit = days().filter(function(x){ return x.date === date; })[0]; return hit || null; }
+    function recOrNew(){ return rec() || normalizeSysDay({ date: date, mode: lastMode() }); }
+    function lastMode(){ var d = days().slice().sort(function(a, b){ return (b.updatedAt || 0) - (a.updatedAt || 0); })[0]; return d ? d.mode : "Backtest"; }
+    function tradesOn(d, name){ return log().filter(function(e){ return e.date === d && e.system === name; }).sort(function(a, b){ return a.candle < b.candle ? -1 : 1; }); }
+    function putRec(r){
+      r.updatedAt = Date.now();
+      settings.sysDays = days().filter(function(x){ return x.date !== r.date; }).concat([normalizeSysDay(r)]);
+      saveSettings(); $("sy-day-saved").textContent = "✓ Saved " + r.date;
     }
-    function inp(k, val, ph, im){ return '<input type="text" inputmode="' + (im || "decimal") + '" data-k="' + k + '" value="' + escapeHtml(val === null || val === undefined ? "" : String(val)) + '" placeholder="' + escapeHtml(ph || "") + '">'; }
-    function fresh(){ var last = log().slice(-1)[0]; return normalizeSysEntry({ date: last ? last.date : todayStr(), mode: last ? last.mode : "Backtest", system: last ? last.system : "" }); }
-    function cur(){ if(!draft) draft = fresh(); return draft; }
+    function syncOutcome(r, sys){
+      var c = r.checks[sys.key], t = tradesOn(r.date, sys.name);
+      var taken = t.filter(function(e){ return !e.skipped; }).length, sk = t.length - taken;
+      if(taken){ c.outcome = "Traded"; if(!c.bias) c.bias = t[0].bias || c.bias; }
+      else if(sk){ c.outcome = "Skipped (in a trade)"; if(!c.bias) c.bias = t[0].bias || c.bias; }
+      else if(c.outcome === "Traded" || c.outcome === "Skipped (in a trade)") c.outcome = "";
+    }
+    function nextWeekday(d, step){
+      var x = parseLocalDate(d);
+      do { x.setDate(x.getDate() + step); } while(x.getDay() === 0 || x.getDay() === 6);
+      return x.getFullYear() + "-" + (x.getMonth() < 9 ? "0" : "") + (x.getMonth() + 1) + "-" + (x.getDate() < 10 ? "0" : "") + x.getDate();
+    }
 
     function renderCards(){
-      var date = cur().date, summer = syUsSummer(date);
+      var summer = syUsSummer(date);
       $("sy-cards").innerHTML = SY_SYSTEMS.map(function(sys){
         var t = syTimes(sys, date);
         return '<div class="sy-card"><h3>' + escapeHtml(sys.name) + '</h3><div class="sy-what">' + escapeHtml(sys.what) + "</div>" +
-          '<table class="mini-table"><tbody><tr><td>Bias check + ORB start</td><td>' + t.start + "</td></tr><tr><td>ORB end</td><td>" + t.end + "</td></tr>" +
+          '<table class="mini-table"><tbody><tr><td>Bias check + box start</td><td>' + t.start + "</td></tr><tr><td>Box end</td><td>" + t.end + "</td></tr>" +
           "<tr><td>Trigger candles</td><td>" + t.first + " – " + t.last + '</td></tr></tbody></table>' +
           '<div class="sy-tested">Tested: ' + fmtR(sys.tested.avg) + " a trade · TP1 hit " + sys.tested.win + "% · ~" + sys.tested.perYear + " trades a year</div></div>";
       }).join("") + '<div class="hint">Times shown for ' + escapeHtml(date) + " (US " + (summer ? "summer" : "winter") + " time).</div>";
     }
 
-    function renderForm(){
-      var e = cur(), sys = sySys(e.system), r = syR(e), dir = syDir(e), P = 0.1;
-      var lv = function(p){ return e.entry === null || !dir ? "—" : (Math.round((e.entry + (dir === "Buy" ? 1 : -1) * p * P) * 100) / 100).toFixed(2); };
-      var t = sys ? syTimes(sys, e.date) : null;
-      var warns = syChecks(e);
-      $("sy-form-title").textContent = editId ? "Edit system trade" : "Log a system trade";
-      $("sy-form").innerHTML =
+    function chip(attrs, label, on, extra){ return '<button type="button" class="bt-chip' + (extra || "") + (on ? " on" : "") + '" aria-pressed="' + !!on + '" ' + attrs + ">" + escapeHtml(label) + "</button>"; }
+    function levels(e){
+      var dir = syDir(e); if(!dir || e.entry === null) return "Type the entry to see the SL and TPs.";
+      var lv = function(p){ return (Math.round((e.entry + (dir === "Buy" ? 1 : -1) * p * 0.1) * 100) / 100).toFixed(2); };
+      return dir + " · SL " + lv(-100) + " · TP1 " + lv(50) + " · TP2 " + lv(100) + " · TP3 " + lv(150) + " · TP4 " + lv(200) + " · TP5 " + lv(500);
+    }
+    function inp(k, val, ph, im){ return '<input type="text" inputmode="' + (im || "decimal") + '" data-k="' + k + '" value="' + escapeHtml(val === null || val === undefined ? "" : String(val)) + '" placeholder="' + escapeHtml(ph || "") + '">'; }
+    function editorHtml(sys){
+      var e = tdraft, t = syTimes(sys, date), r = syR(e), warns = syChecks(e);
+      return '<div class="sy-ed" id="sy-ed">' +
         '<div class="grid">' +
-          '<div class="field"><label>Date</label><input type="date" data-k="date" value="' + escapeHtml(e.date) + '"></div>' +
-          '<div class="field"><label>Type</label><div class="bt-chips">' + chips("mode", SY_MODES, e.mode) + "</div></div>" +
+          '<div class="field"><label>Box high</label>' + inp("orbHigh", e.orbHigh, "e.g. 4153.70") + "</div>" +
+          '<div class="field"><label>Box low</label>' + inp("orbLow", e.orbLow, "e.g. 4147.27") + "</div>" +
+          '<div class="field"><label>Trigger candle (5M label)</label>' + inp("candle", e.candle, t.first, "numeric") + "</div>" +
+          '<div class="field"><label>Entry (the candle\u2019s close)</label>' + inp("entry", e.entry, "price") + "</div>" +
         "</div>" +
-        '<div class="field field-gap"><label>System</label><div class="bt-chips">' + chips("system", SY_SYSTEMS.map(function(x){ return x.name; }), e.system) + "</div>" +
-          '<div class="hint" data-sy-times="1">' + syTimesHint(sys, e.date) + "</div></div>" +
-        '<div class="field field-gap"><label>Bias at the ORB open</label><div class="bt-chips">' + chips("bias", ["Up", "Down"], e.bias) + "</div>" +
-          '<label class="check-row"><input type="checkbox" data-k="aligned"' + (e.aligned ? " checked" : "") + "> At the ORB start, 4H, 1H, 30M and 15M all in perfect EMA order (as on screen, open candles included), price beyond the 25</label></div>" +
-        '<div class="grid field-gap">' +
-          '<div class="field"><label>ORB high</label>' + inp("orbHigh", e.orbHigh, "e.g. 4153.70") + "</div>" +
-          '<div class="field"><label>ORB low</label>' + inp("orbLow", e.orbLow, "e.g. 4147.27") + "</div>" +
-          '<div class="field"><label>Trigger candle (5M label)</label>' + inp("candle", e.candle, t ? t.first : "16:45", "numeric") + "</div>" +
-          '<div class="field"><label>Entry (the candle\u2019s close)' + (dir ? " — " + dir : "") + "</label>" + inp("entry", e.entry, "price") + "</div>" +
-        "</div>" +
-        '<div class="sy-levels field-gap" data-calc="1">' + (dir && e.entry !== null ? "SL " + lv(-100) + " · TP1 " + lv(50) + " · TP2 " + lv(100) + " · TP3 " + lv(150) + " · TP4 " + lv(200) + " · TP5 " + lv(500) : "Pick the bias and type the entry to see the SL and TPs.") + "</div>" +
-        (warns.length ? '<div class="warn-list">' + warns.map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("") + "</div>" : "") +
-        '<div class="field field-gap"><label>Result</label><div class="bt-chips">' + chips("result", syResultNames(), e.result) + "</div>" +
+        '<div class="sy-levels field-gap" data-calc="1">' + escapeHtml(levels(e)) + "</div>" +
+        '<div class="warn-list">' + warns.map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("") + "</div>" +
+        '<div class="field field-gap"><label>Result</label><div class="bt-chips">' + syResultNames().map(function(n){ return chip('data-res="' + escapeHtml(n) + '"', n, e.result === n, n === "Straight SL" ? " ot-sl" : ""); }).join("") + "</div>" +
           (e.result === "Closed early" ? '<div class="field field-gap"><label>R when closed (all five parts together, e.g. 0.4 or -0.5)</label>' + inp("earlyR", e.earlyR, "R") + "</div>" : "") +
           '<div class="sy-r ' + rCls(r) + '">' + (r === null ? "" : fmtR(r)) + "</div></div>" +
-        '<label class="check-row field-gap"><input type="checkbox" data-k="rulesOk"' + (e.rulesOk ? " checked" : "") + "> I followed every rule on this one</label>" +
-        '<label class="check-row"><input type="checkbox" data-k="skipped"' + (e.skipped ? " checked" : "") + "> Skipped — already in a trade that wasn't at BE (kept out of the stats)</label>" +
-        '<div class="field field-gap"><label>Notes</label><textarea class="ot-note" data-k="notes" rows="2" placeholder="What you saw, anything you weren\u2019t sure about">' + escapeHtml(e.notes) + "</textarea></div>" +
-        '<div class="form-actions field-gap"><button type="button" class="primary" data-act="save">' + (editId ? "Save changes" : "Add trade") + "</button>" +
-          (editId ? '<button type="button" class="ghost" data-act="new">New trade</button><button type="button" class="ghost danger" data-act="del">' + (armed === "del" ? "Tap again to delete" : "Delete") + "</button>" : "") + "</div>";
+        '<label class="check-row"><input type="checkbox" data-k="rulesOk"' + (e.rulesOk ? " checked" : "") + "> I followed every rule on this one</label>" +
+        '<label class="check-row"><input type="checkbox" data-k="skipped"' + (e.skipped ? " checked" : "") + "> Skipped — already in a trade that wasn't at BE (kept out of the trade stats)</label>" +
+        '<div class="field field-gap"><label>Trade notes</label><textarea class="ot-note" data-k="notes" rows="2">' + escapeHtml(e.notes) + "</textarea></div>" +
+        '<div class="form-actions field-gap"><button type="button" class="primary small" data-act="tsave">Save trade</button><button type="button" class="ghost small" data-act="tcancel">Cancel</button>' +
+          (ed.id !== "new" ? '<button type="button" class="ghost small danger" data-act="tdel">' + (armed === "tdel" ? "Tap again to delete" : "Delete trade") + "</button>" : "") + "</div></div>";
+    }
+    function renderRows(){
+      var r = recOrNew(), wk = parseLocalDate(date).getDay();
+      $("sy-day-mode").innerHTML = SY_MODES.map(function(m){ return chip('data-mode="' + m + '"', m, r.mode === m); }).join("");
+      $("sy-rows").innerHTML = (wk === 0 || wk === 6 ? '<div class="warn">That date is a weekend — no boxes.</div>' : "") + SY_SYSTEMS.map(function(sys){
+        var c = r.checks[sys.key], t = syTimes(sys, date), trades = tradesOn(date, sys.name), bias = c.bias === "Up" || c.bias === "Down";
+        return '<div class="sy-dayrow"><div class="sy-dayhead"><b>' + escapeHtml(sys.name) + '</b><span class="hint">bias check ' + t.start + " · box " + t.start + "–" + t.end + " · triggers " + t.first + "–" + t.last + "</span></div>" +
+          '<div class="bt-chips">' + ["Up", "Down", "No bias"].map(function(b){ return chip('data-bias="' + b + '" data-sys="' + sys.key + '"', b, c.bias === b); }).join("") + "</div>" +
+          (c.bias === "No bias" ? '<div class="sy-sub"><span class="hint">Out of line:</span>' + SY_TFS.map(function(tf){ return chip('data-off="' + tf + '" data-sys="' + sys.key + '"', tf, c.off.indexOf(tf) >= 0, " small"); }).join("") + "</div>" : "") +
+          (bias ? '<div class="sy-sub"><span class="hint">What happened:</span>' + SY_OUT.map(function(o){ return chip('data-out="' + o + '" data-sys="' + sys.key + '"', o, c.outcome === o, " small"); }).join("") + "</div>" : "") +
+          (trades.length ? '<div class="sy-trades">' + trades.map(function(e){ var rr = syR(e);
+            return '<button type="button" class="sy-trade' + (ed && ed.id === e.id ? " on" : "") + '" data-edit="' + escapeHtml(e.id) + '" data-sys="' + sys.key + '">' + escapeHtml([e.candle || "?", syDir(e), e.entry !== null ? "@ " + e.entry : "", e.result || "no result yet", e.skipped ? "skipped" : ""].filter(Boolean).join(" · ")) +
+              (rr === null ? "" : ' <strong class="' + rCls(rr) + '">' + fmtR(rr) + "</strong>") + "</button>"; }).join("") + "</div>" : "") +
+          (ed && ed.sys === sys.key ? editorHtml(sys) : (bias ? '<div><button type="button" class="ghost small" data-add="' + sys.key + '">+ Add trade</button></div>' : "")) +
+          "</div>";
+      }).join("");
+      var n = $("sy-day-notes"); if(document.activeElement !== n) n.value = r.notes || "";
     }
 
     function renderStats(){
-      var shown = log().filter(function(e){ return !e.skipped && (!mode || e.mode === mode); });
-      $("sy-filter").innerHTML = [["", "All"]].concat(SY_MODES.map(function(m){ return [m, m]; })).map(function(m){
-        return '<button type="button" class="bt-chip' + (mode === m[0] ? " on" : "") + '" data-m="' + escapeHtml(m[0]) + '">' + escapeHtml(m[1]) + "</button>"; }).join("");
-      var rows = SY_SYSTEMS.map(function(sys){ return [sys.name, syStats(shown.filter(function(e){ return e.system === sys.name; })), sys.tested]; });
-      rows.push(["All three", syStats(shown.filter(function(e){ return sySys(e.system); })), SY_TESTED_ALL]);
-      var skipped = log().filter(function(e){ return e.skipped && (!mode || e.mode === mode); });
-      var sk = syStats(skipped);
-      $("sy-stats").innerHTML = '<div class="table-wrap"><table class="mini-table sy-table"><thead><tr><th>System</th><th>Trades</th><th>TP1 hit</th><th>Straight SL</th><th>Avg R</th><th>Tested avg</th><th>Total R</th><th>Max DD</th><th>Worst SL streak</th><th>Rules followed</th></tr></thead><tbody>' +
-        rows.map(function(x){ var s = x[1]; return "<tr" + (x[0] === "All three" ? ' class="sy-total"' : "") + "><td>" + escapeHtml(x[0]) + "</td><td>" + s.n + "</td><td>" + pc(s.win) + " <span class=\"hint\">(" + x[2].win + "%)</span></td><td>" + pc(s.sl) +
-          '</td><td class="' + rCls(s.avg) + '">' + fmtR(s.avg) + "</td><td>" + fmtR(x[2].avg) + '</td><td class="' + rCls(s.tot) + '">' + (s.n ? fmtR(s.tot) : "—") + "</td><td>" + (s.n ? s.dd.toFixed(2) + "R" : "—") + "</td><td>" + s.streak + "</td><td>" + pc(s.rules) + "</td></tr>"; }).join("") +
+      $("sy-filter").innerHTML = [["", "All"]].concat(SY_MODES.map(function(m){ return [m, m]; })).map(function(m){ return chip('data-m="' + escapeHtml(m[0]) + '"', m[1], statMode === m[0]); }).join("");
+      var dl = days().filter(function(d){ return !statMode || d.mode === statMode; });
+      var tl = log().filter(function(e){ return !e.skipped && (!statMode || e.mode === statMode); });
+      var rows = SY_SYSTEMS.map(function(sys){
+        var ch = dl.map(function(d){ return d.checks[sys.key]; }).filter(function(c){ return c.bias; });
+        var bd = ch.filter(function(c){ return c.bias === "Up" || c.bias === "Down"; }).length;
+        return [sys.name, ch.length, bd, syStats(tl.filter(function(e){ return e.system === sys.name; })), sys.tested];
+      });
+      var allCh = 0, allB = 0; rows.forEach(function(x){ allCh += x[1]; allB += x[2]; });
+      rows.push(["All three", allCh, allB, syStats(tl.filter(function(e){ return sySys(e.system); })), SY_TESTED_ALL]);
+      var sk = syStats(log().filter(function(e){ return e.skipped && (!statMode || e.mode === statMode); }));
+      $("sy-stats").innerHTML = '<div class="table-wrap"><table class="mini-table sy-table"><thead><tr><th>Box</th><th>Box checks</th><th>Bias</th><th>Trades</th><th>TP1 hit</th><th>Straight SL</th><th>Avg R</th><th>Tested avg</th><th>Total R</th><th>Max DD</th><th>Worst SL streak</th><th>Rules followed</th></tr></thead><tbody>' +
+        rows.map(function(x){ var s = x[3]; return "<tr" + (x[0] === "All three" ? ' class="sy-total"' : "") + "><td>" + escapeHtml(x[0]) + "</td><td>" + x[1] + "</td><td>" + x[2] + (x[1] ? " (" + Math.round(100 * x[2] / x[1]) + "%)" : "") + "</td><td>" + s.n + "</td><td>" + pc(s.win) + ' <span class="hint">(' + x[4].win + "%)</span></td><td>" + pc(s.sl) +
+          '</td><td class="' + rCls(s.avg) + '">' + fmtR(s.avg) + "</td><td>" + fmtR(x[4].avg) + '</td><td class="' + rCls(s.tot) + '">' + (s.n ? fmtR(s.tot) : "—") + "</td><td>" + (s.n ? s.dd.toFixed(2) + "R" : "—") + "</td><td>" + s.streak + "</td><td>" + pc(s.rules) + "</td></tr>"; }).join("") +
         "</tbody></table></div>" +
-        (skipped.length ? '<div class="hint field-gap">Skipped while already in a trade: ' + skipped.length + (sk.n ? " · would have made " + fmtR(sk.tot) + " (" + fmtR(sk.avg) + " a trade)" : "") + "</div>" : "") +
-        '<div class="hint field-gap">Judge a system after about 50 trades, not 10: in the test, runs of 4 straight SLs and flat months were normal.</div>';
+        (sk.n ? '<div class="hint field-gap">Skipped while already in a trade: ' + sk.n + " · would have made " + fmtR(sk.tot) + "</div>" : "") +
+        '<div class="hint field-gap">In the test each box had a bias on roughly 1 day in 5–7. Judge a system after about 50 trades, not 10.</div>';
     }
 
     function renderList(){
-      var list = log().slice().sort(function(a, b){ return a.date === b.date ? (a.candle < b.candle ? 1 : -1) : (a.date < b.date ? 1 : -1); });
-      $("sy-list").innerHTML = list.length ? list.map(function(e){
-        var r = syR(e);
-        return '<button type="button" class="rv-li' + (e.id === editId ? " on" : "") + '" data-id="' + escapeHtml(e.id) + '"><span>' + escapeHtml(e.date + (e.candle ? " " + e.candle : "") + " · " + (e.system || "No system")) + "</span>" +
-          "<span>" + escapeHtml([syDir(e), e.entry !== null ? "@ " + e.entry : "", e.result, e.mode, e.skipped ? "skipped" : ""].filter(Boolean).join(" · ")) +
-          (r === null ? "" : ' · <strong class="' + rCls(r) + '">' + fmtR(r) + "</strong>") + "</span></button>";
-      }).join("") : '<div class="hint">Nothing logged yet. Start with the practice days from the rules doc.</div>';
+      var set = {}; days().forEach(function(d){ set[d.date] = 1; }); log().forEach(function(e){ set[e.date] = 1; });
+      var dates = Object.keys(set).sort().reverse();
+      $("sy-list").innerHTML = dates.length ? dates.slice(0, 200).map(function(d){
+        var r = days().filter(function(x){ return x.date === d; })[0];
+        var bits = SY_SYSTEMS.map(function(sys){
+          var c = r ? r.checks[sys.key] : { bias: "", off: [], outcome: "" }, t = tradesOn(d, sys.name), tot = 0, any = false;
+          t.forEach(function(e){ var v = syR(e); if(v !== null && !e.skipped){ tot += v; any = true; } });
+          if(!c.bias && !t.length) return null;
+          var s = SHORT[sys.key] + ": " + (c.bias === "No bias" ? "no bias" + (c.off.length ? " (" + c.off.join(", ") + ")" : "") : (c.bias || (t[0] && t[0].bias) || "?") + (c.outcome ? ", " + c.outcome.toLowerCase() : (t.length ? ", traded" : "")));
+          if(t.length) s += " — " + t.length + " trade" + (t.length > 1 ? "s" : "") + (any ? " " + fmtR(tot) : "");
+          return s;
+        }).filter(Boolean);
+        return '<button type="button" class="rv-li' + (d === date ? " on" : "") + '" data-day="' + escapeHtml(d) + '"><span>' + escapeHtml(d + (r ? " · " + r.mode : "")) + "</span><span>" + escapeHtml(bits.join(" · ") || "nothing filled in") + "</span></button>";
+      }).join("") : '<div class="hint">No days logged yet.</div>';
     }
 
-    // ---------- Day log: one record per day you check, with what each box did ----------
-    var SY_OUT = ["No bias", "No trigger", "Skipped (in a trade)", "Traded"];
-    var SY_TFS = ["15M", "30M", "1H", "4H"];
-    var dayDate = "", dayDraft = null, dayArmed = "";
-    function days(){ return settings.sysDays || (settings.sysDays = []); }
-    function dayFor(date){
-      var hit = days().filter(function(x){ return x.date === date; })[0];
-      return normalizeSysDay(hit ? JSON.parse(JSON.stringify(hit)) : { date: date });
-    }
-    function nextWeekday(date, step){
-      var d = parseLocalDate(date);
-      do { d.setDate(d.getDate() + step); } while(d.getDay() === 0 || d.getDay() === 6);
-      return d.getFullYear() + "-" + (d.getMonth() < 9 ? "0" : "") + (d.getMonth() + 1) + "-" + (d.getDate() < 10 ? "0" : "") + d.getDate();
-    }
-    function tradesOn(date, name){ return log().filter(function(e){ return e.date === date && e.system === name; }); }
-    function setDay(date){
-      dayDate = date; dayDraft = dayFor(date); dayArmed = "";
-      var di = $("sy-day-date"); if(di && di.value !== date) di.value = date;
-      // the trade form follows the day you're on (unless you're editing a trade)
-      if(!editId){ var dd = cur(); dd.date = date; renderForm(); renderCards(); }
-      renderDayRows();
-    }
-    function renderDayRows(){
-      var dd = dayDraft, date = dayDate, saved = days().some(function(x){ return x.date === date; });
-      var wk = parseLocalDate(date).getDay(), weekend = wk === 0 || wk === 6;
-      $("sy-day-rows").innerHTML = (weekend ? '<div class="warn">That date is a weekend — no ORBs.</div>' : "") +
-        SY_SYSTEMS.map(function(sys){
-          var c = dd.checks[sys.key], t = syTimes(sys, date), n = tradesOn(date, sys.name);
-          var biasChips = ["Up", "Down", "No bias"].map(function(b){ var on = c.bias === b;
-            return '<button type="button" class="bt-chip' + (on ? " on" : "") + '" data-day="bias" data-sys="' + sys.key + '" data-v="' + b + '">' + b + "</button>"; }).join("");
-          var tfChips = c.bias === "No bias" ? '<div class="sy-sub"><span class="hint">Out of line:</span> ' + SY_TFS.map(function(tf){ var on = c.off.indexOf(tf) >= 0;
-            return '<button type="button" class="bt-chip small' + (on ? " on" : "") + '" data-day="off" data-sys="' + sys.key + '" data-v="' + tf + '">' + tf + "</button>"; }).join("") + "</div>" : "";
-          var outs = c.bias === "Up" || c.bias === "Down" ? '<div class="sy-sub"><span class="hint">What happened:</span> ' + SY_OUT.slice(1).map(function(o){ var on = c.outcome === o;
-            return '<button type="button" class="bt-chip small' + (on ? " on" : "") + '" data-day="out" data-sys="' + sys.key + '" data-v="' + o + '">' + o + "</button>"; }).join("") + "</div>" : "";
-          var tl = n.length ? '<div class="hint">' + n.length + " trade" + (n.length > 1 ? "s" : "") + " logged for this box: " + n.map(function(e){ var r = syR(e); return (e.candle || "?") + " " + (e.result || "no result") + (r === null ? "" : " (" + (r > 0 ? "+" : "") + r.toFixed(1) + "R)"); }).join(", ") + "</div>" : "";
-          return '<div class="sy-dayrow"><div class="sy-dayhead"><b>' + escapeHtml(sys.name) + '</b> <span class="hint">bias check ' + t.start + " · box " + t.start + "–" + t.end + " · triggers " + t.first + "–" + t.last + "</span></div>" +
-            '<div class="bt-chips">' + biasChips + "</div>" + tfChips + outs + tl + "</div>";
-        }).join("") +
-        '<div class="field field-gap"><label>Notes for the day</label><textarea class="ot-note" id="sy-day-notes" rows="2" placeholder="News, anything odd, what you weren\u2019t sure about">' + escapeHtml(dd.notes) + "</textarea></div>" +
-        '<div class="form-actions field-gap"><button type="button" class="primary" data-dayact="save">' + (saved ? "Save changes" : "Save day") + '</button>' +
-        '<button type="button" class="ghost" data-dayact="savenext">Save & next day ▶</button>' +
-        (saved ? '<button type="button" class="ghost danger" data-dayact="del">' + (dayArmed === "del" ? "Tap again to delete" : "Delete day") + "</button>" : "") + "</div>";
-    }
-    function renderDayStats(){
-      var list = days().slice().sort(function(a, b){ return a.date < b.date ? 1 : -1; });
-      var rows = SY_SYSTEMS.map(function(sys){
-        var ch = list.map(function(d){ return d.checks[sys.key]; }).filter(function(c){ return c.bias; });
-        var bias = ch.filter(function(c){ return c.bias === "Up" || c.bias === "Down"; });
-        var cnt = function(o){ return bias.filter(function(c){ return c.outcome === o; }).length; };
-        return "<tr><td>" + escapeHtml(sys.name) + "</td><td>" + ch.length + "</td><td>" + bias.length + (ch.length ? " (" + Math.round(100 * bias.length / ch.length) + "%)" : "") + "</td><td>" + cnt("Traded") + "</td><td>" + cnt("No trigger") + "</td><td>" + cnt("Skipped (in a trade)") + "</td></tr>";
-      }).join("");
-      $("sy-day-stats").innerHTML = list.length ? '<div class="table-wrap"><table class="mini-table sy-table"><thead><tr><th>Box</th><th>Days checked</th><th>Bias days</th><th>Traded</th><th>No trigger</th><th>Skipped</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
-        '<div class="hint field-gap">In the test, each box had a bias on roughly 1 day in 5–7.</div>' +
-        '<div class="rv-list field-gap">' + list.slice(0, 60).map(function(d){
-          var bits = SY_SYSTEMS.map(function(sys){ var c = d.checks[sys.key]; if(!c.bias) return null;
-            return ({ G30: "Gold 30", LF: "Late Fade", EF: "Evening Fade" })[sys.key] + ": " + (c.bias === "No bias" ? "no bias" + (c.off.length ? " (" + c.off.join(", ") + ")" : "") : c.bias + (c.outcome ? ", " + c.outcome.toLowerCase() : "")); }).filter(Boolean);
-          return '<button type="button" class="rv-li' + (d.date === dayDate ? " on" : "") + '" data-dayid="' + escapeHtml(d.date) + '"><span>' + escapeHtml(d.date) + "</span><span>" + escapeHtml(bits.join(" · ") || "nothing filled in") + "</span></button>";
-        }).join("") + "</div>" : '<div class="hint">No days logged yet.</div>';
-    }
-    function saveDay(){
-      var d = normalizeSysDay(dayDraft); d.updatedAt = Date.now();
-      settings.sysDays = days().filter(function(x){ return x.date !== d.date; }).concat([d]);
-      saveSettings(); $("sy-day-saved").textContent = "✓ Saved " + d.date;
-    }
-    $("sy-day").addEventListener("click", function(ev){
-      var b = ev.target.closest("button"); if(!b) return;
-      if(b.dataset.nav){ setDay(nextWeekday(dayDate, +b.dataset.nav)); return; }
-      if(b.dataset.dayid){ setDay(b.dataset.dayid); renderDayStats(); return; }
-      if(b.dataset.day){
-        var c = dayDraft.checks[b.dataset.sys], v = b.dataset.v;
-        if(b.dataset.day === "bias"){ c.bias = c.bias === v ? "" : v; if(c.bias === "No bias"){ c.outcome = "No bias"; } else { c.off = []; if(c.outcome === "No bias") c.outcome = ""; }
-          var sname = SY_SYSTEMS.filter(function(x){ return x.key === b.dataset.sys; })[0].name;
-          if((c.bias === "Up" || c.bias === "Down") && !c.outcome && tradesOn(dayDate, sname).length) c.outcome = "Traded"; }
-        else if(b.dataset.day === "off"){ var i = c.off.indexOf(v); if(i >= 0) c.off.splice(i, 1); else c.off.push(v); }
-        else if(b.dataset.day === "out"){ c.outcome = c.outcome === v ? "" : v; }
-        dayArmed = ""; renderDayRows(); return;
-      }
-      var act = b.dataset.dayact;
-      if(act === "save"){ saveDay(); renderDayRows(); renderDayStats(); return; }
-      if(act === "savenext"){ saveDay(); setDay(nextWeekday(dayDate, 1)); renderDayStats(); return; }
-      if(act === "del"){ if(dayArmed !== "del"){ dayArmed = "del"; renderDayRows(); return; }
-        settings.sysDays = days().filter(function(x){ return x.date !== dayDate; }); saveSettings(); setDay(dayDate); renderDayStats(); return; }
-    });
-    $("sy-day").addEventListener("input", function(ev){
-      var tg = ev.target;
-      if(tg.id === "sy-day-date"){ if(/^\d{4}-\d{2}-\d{2}$/.test(tg.value)) setDay(tg.value); return; }
-      if(tg.id === "sy-day-notes") dayDraft.notes = tg.value;
-    });
-    function initDay(){
-      if(dayDraft && dayDate){ $("sy-day-date").value = dayDate; renderDayRows(); renderDayStats(); return; }
-      if(!dayDate){ var last = days().slice().sort(function(a, b){ return a.date < b.date ? 1 : -1; })[0]; dayDate = last ? last.date : cur().date; }
-      $("sy-day-date").value = dayDate; dayDraft = dayFor(dayDate); renderDayRows(); renderDayStats();
-    }
+    function renderAll(){ renderCards(); renderRows(); renderStats(); renderList(); }
+    function setDate(d){ date = d; ed = null; tdraft = null; armed = ""; var di = $("sy-day-date"); if(di.value !== d) di.value = d; renderCards(); renderRows(); renderList(); }
 
-    function renderAll(){ renderCards(); renderForm(); renderStats(); renderList(); initDay(); }
-    var NUMS = { orbHigh: 1, orbLow: 1, entry: 1, earlyR: 1 };
     view.addEventListener("click", function(ev){
       var b = ev.target.closest("button"); if(!b || !view.contains(b)) return;
-      if(b.dataset.g){ var e = cur(); e[b.dataset.g] = e[b.dataset.g] === b.dataset.v && b.dataset.g !== "mode" ? "" : b.dataset.v; armed = ""; renderCards(); renderForm(); return; }
-      if(b.dataset.m !== undefined){ mode = b.dataset.m; renderStats(); return; }
-      if(b.dataset.id){ var hit = log().filter(function(x){ return x.id === b.dataset.id; })[0]; if(!hit) return; editId = hit.id; draft = normalizeSysEntry(JSON.parse(JSON.stringify(hit))); armed = ""; renderAll(); $("sy-form").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
-      var act = b.dataset.act;
-      if(act === "save"){
-        var d = cur(); d.updatedAt = Date.now();
-        if(editId){ settings.sysLog = log().map(function(x){ return x.id === editId ? normalizeSysEntry(d) : x; }); }
-        else settings.sysLog = log().concat([normalizeSysEntry(d)]);
-        saveSettings(); $("sy-saved").textContent = "✓ Saved";
-        var sk = (sySys(d.system) || {}).key;
-        if(sk && d.date === dayDate){ var dc = dayDraft.checks[sk]; if(!dc.bias && d.bias) dc.bias = d.bias; if(!dc.outcome || dc.outcome === "No trigger") dc.outcome = d.skipped ? "Skipped (in a trade)" : "Traded"; saveDay(); }
-        var keep = normalizeSysEntry({ date: d.date, mode: d.mode, system: d.system });
-        editId = ""; draft = keep; armed = ""; renderAll(); return;
+      var d = b.dataset;
+      if(d.nav){ setDate(nextWeekday(date, +d.nav)); return; }
+      if(d.day){ setDate(d.day); $("sy-day").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+      if(d.m !== undefined){ statMode = d.m; renderStats(); return; }
+      if(d.mode){ var r0 = recOrNew(); r0.mode = d.mode; putRec(r0); renderRows(); renderStats(); renderList(); return; }
+      if(d.bias || d.off || d.out){
+        var r = recOrNew(), c = r.checks[d.sys], sys = sysByKey(d.sys);
+        if(d.bias){ c.bias = c.bias === d.bias ? "" : d.bias; if(c.bias === "No bias"){ c.outcome = "No bias"; } else { c.off = []; if(c.outcome === "No bias") c.outcome = ""; } syncOutcome(r, sys); }
+        if(d.off){ var i = c.off.indexOf(d.off); if(i >= 0) c.off.splice(i, 1); else c.off.push(d.off); }
+        if(d.out){ c.outcome = c.outcome === d.out ? "" : d.out; }
+        putRec(r); renderRows(); renderStats(); renderList(); return;
       }
-      if(act === "new"){ editId = ""; draft = fresh(); armed = ""; renderAll(); return; }
-      if(act === "del"){
-        if(armed !== "del"){ armed = "del"; renderForm(); return; }
-        settings.sysLog = log().filter(function(x){ return x.id !== editId; }); saveSettings();
-        editId = ""; draft = fresh(); armed = ""; renderAll(); return;
+      if(d.add){
+        var s = sysByKey(d.add), rc = recOrNew();
+        ed = { sys: d.add, id: "new" }; armed = "";
+        tdraft = normalizeSysEntry({ date: date, system: s.name, mode: rc.mode, bias: rc.checks[d.add].bias, aligned: true });
+        renderRows(); return;
+      }
+      if(d.edit){
+        var hit = log().filter(function(x){ return x.id === d.edit; })[0]; if(!hit) return;
+        ed = { sys: d.sys, id: hit.id }; armed = ""; tdraft = normalizeSysEntry(JSON.parse(JSON.stringify(hit))); renderRows(); return;
+      }
+      if(d.res){ tdraft.result = tdraft.result === d.res ? "" : d.res; armed = ""; renderRows(); return; }
+      if(d.act === "tcancel"){ ed = null; tdraft = null; armed = ""; renderRows(); return; }
+      if(d.act === "tsave"){
+        var rcd = recOrNew(), sy = sysByKey(ed.sys);
+        tdraft.date = date; tdraft.mode = rcd.mode; tdraft.system = sy.name; tdraft.bias = rcd.checks[ed.sys].bias || tdraft.bias; tdraft.aligned = true; tdraft.updatedAt = Date.now();
+        var saved = normalizeSysEntry(tdraft);
+        settings.sysLog = ed.id === "new" ? log().concat([saved]) : log().map(function(x){ return x.id === ed.id ? saved : x; });
+        syncOutcome(rcd, sy); putRec(rcd);
+        ed = null; tdraft = null; renderRows(); renderStats(); renderList(); return;
+      }
+      if(d.act === "tdel"){
+        if(armed !== "tdel"){ armed = "tdel"; renderRows(); return; }
+        var rd = recOrNew(), sd = sysByKey(ed.sys);
+        settings.sysLog = log().filter(function(x){ return x.id !== ed.id; });
+        syncOutcome(rd, sd); putRec(rd); ed = null; tdraft = null; armed = ""; renderRows(); renderStats(); renderList(); return;
       }
     });
-    $("sy-form").addEventListener("input", function(ev){
-      var tg = ev.target, k = tg.dataset.k; if(!k) return;
-      var e = cur();
-      // Typing a date must not re-draw the form (that moved the cursor out of the box): keep only a full date, update what depends on it.
-      if(k === "date"){ if(/^\d{4}-\d{2}-\d{2}$/.test(tg.value)){ e.date = tg.value; renderCards(); refresh(); } return; }
-      if(tg.type === "checkbox") e[k] = tg.checked;
-      else if(NUMS[k]) e[k] = num(tg.value.replace(",", "."));
-      else if(k === "candle"){ var m = /^(\d{1,2}):?(\d{2})$/.exec(tg.value.trim()); e.candle = m && +m[1] < 24 && +m[2] < 60 ? (m[1].length < 2 ? "0" : "") + m[1] + ":" + m[2] : ""; }
-      else e[k] = tg.value;
-      if(tg.type === "checkbox"){ renderCards(); renderForm(); return; }
-      refresh();
+    var NUMS = { orbHigh: 1, orbLow: 1, entry: 1, earlyR: 1 };
+    view.addEventListener("input", function(ev){
+      var tg = ev.target;
+      if(tg.id === "sy-day-date"){ if(/^\d{4}-\d{2}-\d{2}$/.test(tg.value)) setDate(tg.value); return; }
+      if(tg.id === "sy-day-notes"){ var r = recOrNew(); r.notes = tg.value; putRec(r); renderList(); return; }
+      var k = tg.dataset.k; if(!k || !tdraft) return;
+      if(tg.type === "checkbox") tdraft[k] = tg.checked;
+      else if(NUMS[k]) tdraft[k] = num(tg.value.replace(",", "."));
+      else if(k === "candle"){ var m = /^(\d{1,2}):?(\d{2})$/.exec(tg.value.trim()); tdraft.candle = m && +m[1] < 24 && +m[2] < 60 ? (m[1].length < 2 ? "0" : "") + m[1] + ":" + m[2] : ""; }
+      else tdraft[k] = tg.value;
+      // typing keeps the cursor: refresh only the levels, checks and R
+      var box = view.querySelector('#sy-ed [data-calc="1"]'); if(box) box.textContent = levels(tdraft);
+      var wl = view.querySelector("#sy-ed .warn-list"); if(wl) wl.innerHTML = syChecks(tdraft).map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("");
+      var rEl = view.querySelector("#sy-ed .sy-r"); if(rEl){ var rr = syR(tdraft); rEl.className = "sy-r " + rCls(rr); rEl.textContent = rr === null ? "" : fmtR(rr); }
     });
-    // Typing keeps the cursor: only the level line, warnings and R are refreshed.
-    function refresh(){
-      var e = cur(), dir = syDir(e), P = 0.1, box = view.querySelector('[data-calc="1"]');
-      var lv = function(p){ return (Math.round((e.entry + (dir === "Buy" ? 1 : -1) * p * P) * 100) / 100).toFixed(2); };
-      if(box) box.textContent = dir && e.entry !== null ? "SL " + lv(-100) + " · TP1 " + lv(50) + " · TP2 " + lv(100) + " · TP3 " + lv(150) + " · TP4 " + lv(200) + " · TP5 " + lv(500) : "Pick the bias and type the entry to see the SL and TPs.";
-      var wl = view.querySelector("#sy-form .warn-list"), warns = syChecks(e);
-      var html = warns.map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("");
-      if(wl){ if(warns.length) wl.innerHTML = html; else wl.remove(); }
-      else if(warns.length && box){ var div = document.createElement("div"); div.className = "warn-list"; div.innerHTML = html; box.insertAdjacentElement("afterend", div); }
-      var th = view.querySelector("[data-sy-times]"); if(th) th.textContent = syTimesHint(sySys(e.system), e.date);
-      var rEl = view.querySelector(".sy-r"); if(rEl){ var r = syR(e); rEl.className = "sy-r " + rCls(r); rEl.textContent = r === null ? "" : fmtR(r); }
-    }
     $("sy-csv").addEventListener("click", function(){
-      var out = [["Date", "Type", "System", "Bias", "All 4 TFs lined up", "ORB high", "ORB low", "Trigger candle", "Direction", "Entry", "SL", "Result", "R", "Followed rules", "Skipped (in a trade)", "Notes"]];
-      log().slice().sort(function(a, b){ return a.date < b.date ? -1 : 1; }).forEach(function(e){
-        var dir = syDir(e);
-        out.push([e.date, e.mode, e.system, e.bias, e.aligned ? "Yes" : "No", e.orbHigh, e.orbLow, e.candle, dir, e.entry,
-          e.entry !== null && dir ? Math.round((e.entry + (dir === "Buy" ? -10 : 10)) * 100) / 100 : "", e.result, syR(e), e.rulesOk ? "Yes" : "No", e.skipped ? "Yes" : "No", e.notes]);
+      var out = [["Date", "Type", "Box", "Bias", "Out of line", "What happened", "Trigger candle", "Direction", "Entry", "SL", "Result", "R", "Followed rules", "Skipped (in a trade)", "Notes"]];
+      var set = {}; days().forEach(function(d){ set[d.date] = 1; }); log().forEach(function(e){ set[e.date] = 1; });
+      Object.keys(set).sort().forEach(function(d){
+        var r = days().filter(function(x){ return x.date === d; })[0];
+        SY_SYSTEMS.forEach(function(sys){
+          var c = r ? r.checks[sys.key] : { bias: "", off: [], outcome: "" }, t = tradesOn(d, sys.name);
+          if(!t.length){ if(c.bias) out.push([d, r ? r.mode : "", sys.name, c.bias, c.off.join(" "), c.outcome, "", "", "", "", "", "", "", "", r ? r.notes : ""]); return; }
+          t.forEach(function(e){ var dir = syDir(e);
+            out.push([d, e.mode, sys.name, c.bias || e.bias, c.off.join(" "), c.outcome, e.candle, dir, e.entry, e.entry !== null && dir ? Math.round((e.entry + (dir === "Buy" ? -10 : 10)) * 100) / 100 : "", e.result, syR(e), e.rulesOk ? "Yes" : "No", e.skipped ? "Yes" : "No", e.notes]); });
+        });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
       var url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
       var a = document.createElement("a"); a.href = url; a.download = "systems-" + todayStr() + ".csv";
       document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
     });
-    renderers.systems = function(){ renderAll(); };
+    renderers.systems = function(){
+      if(!date){
+        var last = days().slice().sort(function(a, b){ return (b.updatedAt || 0) - (a.updatedAt || 0); })[0];
+        var lt = log().slice().sort(function(a, b){ return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0); })[0];
+        date = last ? last.date : lt ? lt.date : todayStr();
+        $("sy-day-date").value = date;
+      }
+      renderAll();
+    };
   })();
 
   btnWkPrev.addEventListener("click", function(){ weekOffset--; renderWeekly(); });

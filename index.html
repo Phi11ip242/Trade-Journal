@@ -960,48 +960,45 @@
   <section id="view-systems" class="view hidden">
     <div class="panel">
       <h2 class="form-title">Our 3 systems (gold, New York)</h2>
-      <div class="hint">Coded and tested on OANDA 1M data: learned on 2020–2022, checked once on 2023–2026. Times are SAST and move one hour later when the US is on winter time (first Sunday in November to the second Sunday in March). One trade at a time across all three systems: a new trade only when everything open is at BE or closed. Max 2 trades per ORB.</div>
+      <div class="hint">Coded and tested on OANDA 1M data: learned on 2020–2022, checked once on 2023–2026. Times are SAST and move one hour later when the US is on winter time (first Sunday in November to the second Sunday in March). One trade at risk at a time across all three systems. Max 2 trades per box.</div>
       <div id="sy-cards" class="sy-cards field-gap"></div>
       <details class="field-gap">
         <summary>Shared rules (all three systems)</summary>
         <ol class="sy-rules">
-          <li><b>Bias at each ORB's start time:</b> read the EMAs on 4H, 1H, 30M and 15M exactly as they show on screen at that moment, open candles included. EMAs 25 / 50 / 100 / 200 in perfect order on all four, current price beyond the 25. All up = buys only, all down = sells only, anything else = no trade from that ORB.</li>
-          <li><b>Trigger:</b> a 5M candle closes outside the ORB (even by 0.01). Enter at its close. Gold 30 trades breaks in the bias direction; the two Fades trade breaks against the bias, entering with the bias.</li>
-          <li><b>Re-arm:</b> after a break, the next trigger needs a 5M close back inside the ORB, or a 5M candle that wicks into the ORB and closes outside again.</li>
+          <li><b>Bias at each box's start time:</b> read the EMAs on 4H, 1H, 30M and 15M exactly as they show on screen at that moment, open candles included. EMAs 25 / 50 / 100 / 200 in perfect order on all four, current price beyond the 25.</li>
+          <li><b>Trigger:</b> a 5M candle closes outside the box (even by 0.01). Enter at its close. Gold 30 trades breaks in the bias direction; the two Fades trade breaks against the bias, entering with the bias.</li>
+          <li><b>Re-entry:</b> after any close outside the box, the next trigger needs a 5M close back inside the box (then the next close outside is the entry), or a 5M candle that wicks into the box and closes outside again (that candle is the entry).</li>
           <li><b>SL 100 pips.</b> Five equal parts: TP +50 / +100 / +150 / +200 / +500.</li>
           <li><b>BE at TP1.</b> At TP4 the runner's SL goes to +100; to +150 once price reaches +300; to +200 once it reaches +400.</li>
-          <li><b>Hold</b> past the window until SL or TP5.</li>
+          <li><b>Hold</b> past the window until SL or TP5. Each box stops giving triggers at the end of its window.</li>
         </ol>
       </details>
     </div>
 
     <div class="panel" id="sy-day">
-      <div class="rv-rules-head"><h2 class="form-title">Day log: every day you check</h2><span class="hint" id="sy-day-saved"></span></div>
-      <div class="hint">Log every weekday, setup or not. For each box: the bias at its check time, then what happened. Trades go in the form below and show up here.</div>
+      <div class="rv-rules-head"><h2 class="form-title">Log a day</h2><span class="hint" id="sy-day-saved"></span></div>
+      <div class="hint">Every weekday, setup or not. Tap the bias for each box at its check time, then what happened. Add trades inside the box they came from. Everything saves as you tap.</div>
       <div class="sy-daynav field-gap">
         <button type="button" class="ghost small" data-nav="-1">◀ Prev day</button>
         <input type="date" id="sy-day-date">
         <button type="button" class="ghost small" data-nav="1">Next day ▶</button>
+        <div class="bt-chips" id="sy-day-mode"></div>
       </div>
-      <div id="sy-day-rows" class="field-gap"></div>
-      <details class="field-gap"><summary>Days logged</summary><div id="sy-day-stats" class="field-gap"></div></details>
-    </div>
-
-    <div class="panel">
-      <div class="rv-rules-head"><h2 class="form-title" id="sy-form-title">Log a system trade</h2><span class="hint" id="sy-saved"></span></div>
-      <div id="sy-form"></div>
+      <div id="sy-rows" class="field-gap"></div>
+      <div class="field field-gap"><label>Notes for the day</label><textarea class="ot-note" id="sy-day-notes" rows="2" placeholder="News, anything odd, what you weren't sure about"></textarea></div>
     </div>
 
     <div class="panel">
       <div class="rv-rules-head"><h2 class="form-title">System stats</h2><div class="ot-filter bt-chips" id="sy-filter"></div></div>
-      <div class="hint">R before costs, from the 100-pip stop. "Tested" is what the coded test made per trade from 2020 to 2026 (after 1.7 pips of costs). Trades marked "skipped, already in a trade" stay out of these numbers.</div>
+      <div class="hint">R before costs, from the 100-pip stop. "Tested" is what the coded test made per trade from 2020 to 2026 (after 1.7 pips of costs). Trades marked "skipped, already in a trade" stay out of the trade numbers.</div>
       <div id="sy-stats" class="field-gap"></div>
       <div class="form-actions field-gap"><button type="button" class="ghost small" id="sy-csv">Download CSV</button></div>
     </div>
 
     <div class="panel">
-      <h2 class="form-title">Trades logged</h2>
-      <div class="rv-list" id="sy-list"></div>
+      <h2 class="form-title">Days logged</h2>
+      <div class="hint">Tap a day to open it.</div>
+      <div class="rv-list field-gap" id="sy-list"></div>
     </div>
   </section>
 
