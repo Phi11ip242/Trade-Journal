@@ -6820,7 +6820,11 @@
     function renderRows(){
       var r = recOrNew(), wk = parseLocalDate(date).getDay();
       $("sy-day-mode").innerHTML = SY_MODES.map(function(m){ return chip('data-mode="' + m + '"', m, r.mode === m); }).join("");
-      $("sy-rows").innerHTML = (wk === 0 || wk === 6 ? '<div class="warn">That date is a weekend — no boxes.</div>' : "") + SY_SYSTEMS.map(function(sys){
+      // 2 SLs back to back today = done for the day (BE trades break the run)
+      var dayT = log().filter(function(e){ return e.date === date && !e.skipped && e.result; }).sort(function(a, b){ return a.candle < b.candle ? -1 : 1; });
+      var run2 = 0; dayT.forEach(function(e){ var v = syR(e); if(v !== null && v <= -0.5) run2++; else if(v !== null) run2 = 0; });
+      var stop = run2 >= 2 ? '<div class="warn"><b>2 SLs back to back today — done for the day.</b> No more trades from any box.</div>' : "";
+      $("sy-rows").innerHTML = stop + (wk === 0 || wk === 6 ? '<div class="warn">That date is a weekend — no boxes.</div>' : "") + SY_SYSTEMS.map(function(sys){
         var c = r.checks[sys.key], t = syTimes(sys, date), trades = tradesOn(date, sys.name), bias = c.bias === "Up" || c.bias === "Down";
         return '<div class="sy-dayrow"><div class="sy-dayhead"><b>' + escapeHtml(sys.name) + '</b><span class="hint">bias check ' + t.start + " · box " + t.start + "–" + t.end + " · triggers " + t.first + "–" + t.last + "</span></div>" +
           '<div class="bt-chips">' + ["Up", "Down", "No bias"].map(function(b){ return chip('data-bias="' + b + '" data-sys="' + sys.key + '"', b, c.bias === b); }).join("") + "</div>" +
