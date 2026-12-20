@@ -267,6 +267,7 @@
       orbRules: null,                     // ORB Tester rules; null = ORB rules v1
       emaLog: [],                         // EMA Tester: one record per day (London open to New York close)
       sysLog: [],                         // Systems tab: one record per system trade (Gold 30 / Late Fade / Evening Fade)
+      sysDays: [],                        // Systems tab day log: one record per day checked, bias + what happened per box
       orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
       hiddenTabs: HIDE_TABS_DEFAULT.slice(), // tabs hidden from the tab bar (Settings → Tabs)
       emaNotes: "",                       // EMA Tester: free notes / rules in progress
@@ -961,6 +962,7 @@
     d.orbRules = normalizeOrbRules(s.orbRules);
     d.emaLog = normalizeEmaLog(s.emaLog);
     d.sysLog = normalizeSysLog(s.sysLog);
+    d.sysDays = normalizeSysDays(s.sysDays);
     d.tabsV = TABS_V;
     d.hiddenTabs = Array.isArray(s.hiddenTabs) && (Number(s.tabsV) || 0) >= TABS_V ? s.hiddenTabs.filter(function(x){ return HIDEABLE_TABS.some(function(t){ return t[0] === x; }); }) : HIDE_TABS_DEFAULT.slice();
     d.orbShow = Array.isArray(s.orbShow) ? s.orbShow.filter(function(x){ return ["Asia", "London", "NY", "NYPM"].indexOf(x) >= 0; }) : null;
@@ -6676,6 +6678,18 @@
       skipped: e.skipped === true, rulesOk: e.rulesOk === true, notes: str(e.notes).slice(0, 4000),
       createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || 0 };
   }
+  function normalizeSysDay(d){
+    d = d && typeof d === "object" ? d : {};
+    var checks = {};
+    SY_SYSTEMS.forEach(function(sys){
+      var c = (d.checks && d.checks[sys.key]) || {};
+      var bias = ["Up", "Down", "No bias"].indexOf(c.bias) >= 0 ? c.bias : "";
+      checks[sys.key] = { bias: bias, off: (Array.isArray(c.off) ? c.off : []).filter(function(t){ return ["15M", "30M", "1H", "4H"].indexOf(t) >= 0; }),
+        outcome: ["No bias", "No trigger", "Skipped (in a trade)", "Traded"].indexOf(c.outcome) >= 0 ? c.outcome : (bias === "No bias" ? "No bias" : "") };
+    });
+    return { date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? d.date : todayStr(), checks: checks, notes: str(d.notes).slice(0, 4000), updatedAt: Number(d.updatedAt) || 0 };
+  }
+  function normalizeSysDays(v){ var seen = {}; return (Array.isArray(v) ? v : []).slice(0, 5000).map(normalizeSysDay).filter(function(d){ if(seen[d.date]) return false; seen[d.date] = 1; return true; }); }
   function normalizeSysLog(v){ return (Array.isArray(v) ? v : []).slice(0, 5000).map(normalizeSysEntry); }
   // US summer time (New York): second Sunday in March to the first Sunday in November.
   function syUsSummer(date){
@@ -6818,7 +6832,101 @@
       }).join("") : '<div class="hint">Nothing logged yet. Start with the practice days from the rules doc.</div>';
     }
 
-    function renderAll(){ renderCards(); renderForm(); renderStats(); renderList(); }
+    // ---------- Day log: one record per day you check, with what each box did ----------
+    var SY_OUT = ["No bias", "No trigger", "Skipped (in a trade)", "Traded"];
+    var SY_TFS = ["15M", "30M", "1H", "4H"];
+    var dayDate = "", dayDraft = null, dayArmed = "";
+    function days(){ return settings.sysDays || (settings.sysDays = []); }
+    function dayFor(date){
+      var hit = days().filter(function(x){ return x.date === date; })[0];
+      return normalizeSysDay(hit ? JSON.parse(JSON.stringify(hit)) : { date: date });
+    }
+    function nextWeekday(date, step){
+      var d = parseLocalDate(date);
+      do { d.setDate(d.getDate() + step); } while(d.getDay() === 0 || d.getDay() === 6);
+      return d.getFullYear() + "-" + (d.getMonth() < 9 ? "0" : "") + (d.getMonth() + 1) + "-" + (d.getDate() < 10 ? "0" : "") + d.getDate();
+    }
+    function tradesOn(date, name){ return log().filter(function(e){ return e.date === date && e.system === name; }); }
+    function setDay(date){
+      dayDate = date; dayDraft = dayFor(date); dayArmed = "";
+      var di = $("sy-day-date"); if(di && di.value !== date) di.value = date;
+      // the trade form follows the day you're on (unless you're editing a trade)
+      if(!editId){ var dd = cur(); dd.date = date; renderForm(); renderCards(); }
+      renderDayRows();
+    }
+    function renderDayRows(){
+      var dd = dayDraft, date = dayDate, saved = days().some(function(x){ return x.date === date; });
+      var wk = parseLocalDate(date).getDay(), weekend = wk === 0 || wk === 6;
+      $("sy-day-rows").innerHTML = (weekend ? '<div class="warn">That date is a weekend — no ORBs.</div>' : "") +
+        SY_SYSTEMS.map(function(sys){
+          var c = dd.checks[sys.key], t = syTimes(sys, date), n = tradesOn(date, sys.name);
+          var biasChips = ["Up", "Down", "No bias"].map(function(b){ var on = c.bias === b;
+            return '<button type="button" class="bt-chip' + (on ? " on" : "") + '" data-day="bias" data-sys="' + sys.key + '" data-v="' + b + '">' + b + "</button>"; }).join("");
+          var tfChips = c.bias === "No bias" ? '<div class="sy-sub"><span class="hint">Out of line:</span> ' + SY_TFS.map(function(tf){ var on = c.off.indexOf(tf) >= 0;
+            return '<button type="button" class="bt-chip small' + (on ? " on" : "") + '" data-day="off" data-sys="' + sys.key + '" data-v="' + tf + '">' + tf + "</button>"; }).join("") + "</div>" : "";
+          var outs = c.bias === "Up" || c.bias === "Down" ? '<div class="sy-sub"><span class="hint">What happened:</span> ' + SY_OUT.slice(1).map(function(o){ var on = c.outcome === o;
+            return '<button type="button" class="bt-chip small' + (on ? " on" : "") + '" data-day="out" data-sys="' + sys.key + '" data-v="' + o + '">' + o + "</button>"; }).join("") + "</div>" : "";
+          var tl = n.length ? '<div class="hint">' + n.length + " trade" + (n.length > 1 ? "s" : "") + " logged for this box: " + n.map(function(e){ var r = syR(e); return (e.candle || "?") + " " + (e.result || "no result") + (r === null ? "" : " (" + (r > 0 ? "+" : "") + r.toFixed(1) + "R)"); }).join(", ") + "</div>" : "";
+          return '<div class="sy-dayrow"><div class="sy-dayhead"><b>' + escapeHtml(sys.name) + '</b> <span class="hint">bias check ' + t.start + " · box " + t.start + "–" + t.end + " · triggers " + t.first + "–" + t.last + "</span></div>" +
+            '<div class="bt-chips">' + biasChips + "</div>" + tfChips + outs + tl + "</div>";
+        }).join("") +
+        '<div class="field field-gap"><label>Notes for the day</label><textarea class="ot-note" id="sy-day-notes" rows="2" placeholder="News, anything odd, what you weren\u2019t sure about">' + escapeHtml(dd.notes) + "</textarea></div>" +
+        '<div class="form-actions field-gap"><button type="button" class="primary" data-dayact="save">' + (saved ? "Save changes" : "Save day") + '</button>' +
+        '<button type="button" class="ghost" data-dayact="savenext">Save & next day ▶</button>' +
+        (saved ? '<button type="button" class="ghost danger" data-dayact="del">' + (dayArmed === "del" ? "Tap again to delete" : "Delete day") + "</button>" : "") + "</div>";
+    }
+    function renderDayStats(){
+      var list = days().slice().sort(function(a, b){ return a.date < b.date ? 1 : -1; });
+      var rows = SY_SYSTEMS.map(function(sys){
+        var ch = list.map(function(d){ return d.checks[sys.key]; }).filter(function(c){ return c.bias; });
+        var bias = ch.filter(function(c){ return c.bias === "Up" || c.bias === "Down"; });
+        var cnt = function(o){ return bias.filter(function(c){ return c.outcome === o; }).length; };
+        return "<tr><td>" + escapeHtml(sys.name) + "</td><td>" + ch.length + "</td><td>" + bias.length + (ch.length ? " (" + Math.round(100 * bias.length / ch.length) + "%)" : "") + "</td><td>" + cnt("Traded") + "</td><td>" + cnt("No trigger") + "</td><td>" + cnt("Skipped (in a trade)") + "</td></tr>";
+      }).join("");
+      $("sy-day-stats").innerHTML = list.length ? '<div class="table-wrap"><table class="mini-table sy-table"><thead><tr><th>Box</th><th>Days checked</th><th>Bias days</th><th>Traded</th><th>No trigger</th><th>Skipped</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
+        '<div class="hint field-gap">In the test, each box had a bias on roughly 1 day in 5–7.</div>' +
+        '<div class="rv-list field-gap">' + list.slice(0, 60).map(function(d){
+          var bits = SY_SYSTEMS.map(function(sys){ var c = d.checks[sys.key]; if(!c.bias) return null;
+            return ({ G30: "Gold 30", LF: "Late Fade", EF: "Evening Fade" })[sys.key] + ": " + (c.bias === "No bias" ? "no bias" + (c.off.length ? " (" + c.off.join(", ") + ")" : "") : c.bias + (c.outcome ? ", " + c.outcome.toLowerCase() : "")); }).filter(Boolean);
+          return '<button type="button" class="rv-li' + (d.date === dayDate ? " on" : "") + '" data-dayid="' + escapeHtml(d.date) + '"><span>' + escapeHtml(d.date) + "</span><span>" + escapeHtml(bits.join(" · ") || "nothing filled in") + "</span></button>";
+        }).join("") + "</div>" : '<div class="hint">No days logged yet.</div>';
+    }
+    function saveDay(){
+      var d = normalizeSysDay(dayDraft); d.updatedAt = Date.now();
+      settings.sysDays = days().filter(function(x){ return x.date !== d.date; }).concat([d]);
+      saveSettings(); $("sy-day-saved").textContent = "✓ Saved " + d.date;
+    }
+    $("sy-day").addEventListener("click", function(ev){
+      var b = ev.target.closest("button"); if(!b) return;
+      if(b.dataset.nav){ setDay(nextWeekday(dayDate, +b.dataset.nav)); return; }
+      if(b.dataset.dayid){ setDay(b.dataset.dayid); renderDayStats(); return; }
+      if(b.dataset.day){
+        var c = dayDraft.checks[b.dataset.sys], v = b.dataset.v;
+        if(b.dataset.day === "bias"){ c.bias = c.bias === v ? "" : v; if(c.bias === "No bias"){ c.outcome = "No bias"; } else { c.off = []; if(c.outcome === "No bias") c.outcome = ""; }
+          var sname = SY_SYSTEMS.filter(function(x){ return x.key === b.dataset.sys; })[0].name;
+          if((c.bias === "Up" || c.bias === "Down") && !c.outcome && tradesOn(dayDate, sname).length) c.outcome = "Traded"; }
+        else if(b.dataset.day === "off"){ var i = c.off.indexOf(v); if(i >= 0) c.off.splice(i, 1); else c.off.push(v); }
+        else if(b.dataset.day === "out"){ c.outcome = c.outcome === v ? "" : v; }
+        dayArmed = ""; renderDayRows(); return;
+      }
+      var act = b.dataset.dayact;
+      if(act === "save"){ saveDay(); renderDayRows(); renderDayStats(); return; }
+      if(act === "savenext"){ saveDay(); setDay(nextWeekday(dayDate, 1)); renderDayStats(); return; }
+      if(act === "del"){ if(dayArmed !== "del"){ dayArmed = "del"; renderDayRows(); return; }
+        settings.sysDays = days().filter(function(x){ return x.date !== dayDate; }); saveSettings(); setDay(dayDate); renderDayStats(); return; }
+    });
+    $("sy-day").addEventListener("input", function(ev){
+      var tg = ev.target;
+      if(tg.id === "sy-day-date"){ if(/^\d{4}-\d{2}-\d{2}$/.test(tg.value)) setDay(tg.value); return; }
+      if(tg.id === "sy-day-notes") dayDraft.notes = tg.value;
+    });
+    function initDay(){
+      if(dayDraft && dayDate){ $("sy-day-date").value = dayDate; renderDayRows(); renderDayStats(); return; }
+      if(!dayDate){ var last = days().slice().sort(function(a, b){ return a.date < b.date ? 1 : -1; })[0]; dayDate = last ? last.date : cur().date; }
+      $("sy-day-date").value = dayDate; dayDraft = dayFor(dayDate); renderDayRows(); renderDayStats();
+    }
+
+    function renderAll(){ renderCards(); renderForm(); renderStats(); renderList(); initDay(); }
     var NUMS = { orbHigh: 1, orbLow: 1, entry: 1, earlyR: 1 };
     view.addEventListener("click", function(ev){
       var b = ev.target.closest("button"); if(!b || !view.contains(b)) return;
@@ -6831,6 +6939,8 @@
         if(editId){ settings.sysLog = log().map(function(x){ return x.id === editId ? normalizeSysEntry(d) : x; }); }
         else settings.sysLog = log().concat([normalizeSysEntry(d)]);
         saveSettings(); $("sy-saved").textContent = "✓ Saved";
+        var sk = (sySys(d.system) || {}).key;
+        if(sk && d.date === dayDate){ var dc = dayDraft.checks[sk]; if(!dc.bias && d.bias) dc.bias = d.bias; if(!dc.outcome || dc.outcome === "No trigger") dc.outcome = d.skipped ? "Skipped (in a trade)" : "Traded"; saveDay(); }
         var keep = normalizeSysEntry({ date: d.date, mode: d.mode, system: d.system });
         editId = ""; draft = keep; armed = ""; renderAll(); return;
       }
