@@ -1430,3 +1430,8 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sy-table tr.sy-total td{ font-weight: 700; border-top: 1px solid var(--line, #2a2f3a); }
 #sy-list .rv-li{ grid-template-columns: 1fr; gap: 2px; }
 #view-systems .check-row{ display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin-top: 6px; text-transform: none; letter-spacing: normal; font-weight: 400; }
+.sy-daynav{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sy-daynav input[type=date]{ max-width: 180px; }
+.sy-dayrow{ border: 1px solid var(--line, #2a2f3a); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+.sy-dayhead{ display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.sy-sub{ display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }

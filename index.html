@@ -975,6 +975,18 @@
       </details>
     </div>
 
+    <div class="panel" id="sy-day">
+      <div class="rv-rules-head"><h2 class="form-title">Day log: every day you check</h2><span class="hint" id="sy-day-saved"></span></div>
+      <div class="hint">Log every weekday, setup or not. For each box: the bias at its check time, then what happened. Trades go in the form below and show up here.</div>
+      <div class="sy-daynav field-gap">
+        <button type="button" class="ghost small" data-nav="-1">◀ Prev day</button>
+        <input type="date" id="sy-day-date">
+        <button type="button" class="ghost small" data-nav="1">Next day ▶</button>
+      </div>
+      <div id="sy-day-rows" class="field-gap"></div>
+      <details class="field-gap"><summary>Days logged</summary><div id="sy-day-stats" class="field-gap"></div></details>
+    </div>
+
     <div class="panel">
       <div class="rv-rules-head"><h2 class="form-title" id="sy-form-title">Log a system trade</h2><span class="hint" id="sy-saved"></span></div>
       <div id="sy-form"></div>
