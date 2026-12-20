@@ -6768,7 +6768,7 @@
         '<div class="field field-gap"><label>System</label><div class="bt-chips">' + chips("system", SY_SYSTEMS.map(function(x){ return x.name; }), e.system) + "</div>" +
           (t ? '<div class="hint">ORB ' + t.start + "–" + t.end + " · bias check at " + t.start + " · trigger candles " + t.first + " to " + t.last + "</div>" : "") + "</div>" +
         '<div class="field field-gap"><label>Bias at the ORB open</label><div class="bt-chips">' + chips("bias", ["Up", "Down"], e.bias) + "</div>" +
-          '<label class="check-row"><input type="checkbox" data-k="aligned"' + (e.aligned ? " checked" : "") + "> 4H, 1H, 30M and 15M all in perfect EMA order, price beyond the 25</label></div>" +
+          '<label class="check-row"><input type="checkbox" data-k="aligned"' + (e.aligned ? " checked" : "") + "> At the ORB start, 4H, 1H, 30M and 15M all in perfect EMA order (as on screen, open candles included), price beyond the 25</label></div>" +
         '<div class="grid field-gap">' +
           '<div class="field"><label>ORB high</label>' + inp("orbHigh", e.orbHigh, "e.g. 4153.70") + "</div>" +
           '<div class="field"><label>ORB low</label>' + inp("orbLow", e.orbLow, "e.g. 4147.27") + "</div>" +
