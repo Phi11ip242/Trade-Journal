@@ -6682,42 +6682,64 @@
       skipped: e.skipped === true, rulesOk: e.rulesOk === true, notes: str(e.notes).slice(0, 4000),
       // Live trades: the 5 real positions from MT5 (lots, exit price, how each closed) and the Trade Log legs they were sent to
       positions: (Array.isArray(e.positions) ? e.positions : []).slice(0, 5).map(function(p){ p = p || {};
-        return { lots: num(p.lots), exit: num(p.exit), how: SY_HOW.indexOf(p.how) >= 0 ? p.how : "", auto: p.auto === true }; }),
+        return { entry: num(p.entry), entryAuto: p.entryAuto !== false && num(p.entry) === null ? true : p.entryAuto === true,
+                 lots: num(p.lots), exit: num(p.exit), how: SY_HOW.indexOf(p.how) >= 0 ? p.how : "", auto: p.auto === true }; }),
       logIds: (Array.isArray(e.logIds) ? e.logIds : []).slice(0, 5).map(str), account: str(e.account),
       createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || 0 };
   }
   var SY_HOW = ["TP1", "TP2", "TP3", "TP4", "TP5", "BE", "SL", "Trail SL", "Force Close"];
   var SY_TPS = [50, 100, 150, 200, 500];
   function syPx(v){ return Math.round(v * 100) / 100; }
-  // The plan exits for a result: what each of the 5 parts closed at. null = no plan (closed early / no result).
+  // The basket of 5 fills, the way Phillip runs it live:
+  //  - worst fill gets TP1, next worst TP2 ... best fill is the runner (TP5); each TP measured from that position's own entry
+  //  - one SL for the whole group: 100 pips from the WORST fill (better fills risk a few cents less)
+  //  - after TP1 the other 4 share one basket BE = their average entry (by lots); it doesn't move until the runner trails
+  function syGroup(e){
+    var dir = syDir(e); if(!dir || !e.positions || e.positions.length < 5) return null;
+    var s = dir === "Buy" ? 1 : -1, ps = e.positions;
+    for(var i = 0; i < 5; i++) if(ps[i].entry === null) return null;
+    // worst first: a buy filled higher is worse, a sell filled lower is worse
+    var order = [0, 1, 2, 3, 4].sort(function(a, b){ return s * (ps[b].entry - ps[a].entry) || a - b; });
+    var rank = []; order.forEach(function(idx, k){ rank[idx] = k; });
+    var worst = ps[order[0]].entry, sl = syPx(worst - s * 10), bl = 0, be = 0;
+    order.slice(1).forEach(function(idx){ var l = ps[idx].lots > 0 ? ps[idx].lots : 0.01; be += ps[idx].entry * l; bl += l; });
+    be = syPx(be / bl);
+    return { dir: dir, s: s, rank: rank, sl: sl, be: be,
+             tp: ps.map(function(p, idx){ return syPx(p.entry + s * SY_TPS[rank[idx]] * 0.1); }) };
+  }
+  // The plan exits for a result: what each of the 5 positions closed at. null = no plan (closed early / no result).
   function syPlanExits(e){
-    var dir = syDir(e); if(!dir || e.entry === null) return null;
-    var s = dir === "Buy" ? 1 : -1, at = function(p){ return syPx(e.entry + s * p * 0.1); };
-    var tp = function(i){ return { exit: at(SY_TPS[i]), how: "TP" + (i + 1) }; }, be = { exit: syPx(e.entry), how: "BE" };
+    var g = syGroup(e); if(!g) return null;
+    var tp = function(i){ return { exit: g.tp[i], how: "TP" + (g.rank[i] + 1) }; }, be = { exit: g.be, how: "BE" };
     var n = { "TP1 then BE": 1, "TP2 then BE": 2, "TP3 then BE": 3 }[e.result];
-    if(e.result === "Straight SL") return [0, 1, 2, 3, 4].map(function(){ return { exit: at(-100), how: "SL" }; });
-    if(n) return [0, 1, 2, 3, 4].map(function(i){ return i < n ? tp(i) : be; });
+    if(e.result === "Straight SL") return [0, 1, 2, 3, 4].map(function(){ return { exit: g.sl, how: "SL" }; });
+    if(n) return [0, 1, 2, 3, 4].map(function(i){ return g.rank[i] < n ? tp(i) : be; });
     var run = { "TP4, runner out at +100": 100, "TP4, runner out at +150": 150, "TP4, runner out at +200": 200 }[e.result];
-    if(run) return [0, 1, 2, 3, 4].map(function(i){ return i < 4 ? tp(i) : { exit: at(run), how: "Trail SL" }; });
+    if(run) return [0, 1, 2, 3, 4].map(function(i){ return g.rank[i] < 4 ? tp(i) : { exit: syPx(e.positions[i].entry + g.s * run * 0.1), how: "Trail SL" }; });
     if(e.result === "TP5 (+500)") return [0, 1, 2, 3, 4].map(tp);
     return null;
   }
-  // Fill the parts the person hasn't typed over (auto or empty) from the plan; lots default to 0.01.
+  // Entries not typed yet follow the trade's entry; exits the person hasn't typed over follow the plan; lots default to 0.01.
   function syPrefill(e){
-    while(e.positions.length < 5) e.positions.push({ lots: null, exit: null, how: "", auto: true });
-    var plan = syPlanExits(e);
-    e.positions.forEach(function(p, i){
+    while(e.positions.length < 5) e.positions.push({ entry: null, entryAuto: true, lots: null, exit: null, how: "", auto: true });
+    e.positions.forEach(function(p){
       if(p.lots === null) p.lots = 0.01;
-      if(plan && (p.auto || p.exit === null)){ p.exit = plan[i].exit; p.how = plan[i].how; p.auto = true; }
+      if((p.entryAuto || p.entry === null) && e.entry !== null){ p.entry = e.entry; p.entryAuto = true; }
     });
+    var plan = syPlanExits(e);
+    e.positions.forEach(function(p, i){ if(plan && (p.auto || p.exit === null)){ p.exit = plan[i].exit; p.how = plan[i].how; p.auto = true; } });
   }
-  // Real result of a live trade from its 5 positions: $ and R before commission (1 lot = $10 a pip, 100-pip stop).
+  // Real result of a live trade from its 5 positions: $ and R before commission.
+  // R = $ result / $ at risk to the group SL (1 lot = $10 a pip).
   function syActual(e){
-    var dir = syDir(e), ps = e.positions || [];
-    if(!dir || e.entry === null || ps.length < 5) return null;
-    var s = dir === "Buy" ? 1 : -1, usd = 0, lots = 0;
-    for(var i = 0; i < 5; i++){ var p = ps[i]; if(p.exit === null || !(p.lots > 0)) return null; usd += (p.exit - e.entry) * s * p.lots * 100; lots += p.lots; }
-    return { usd: Math.round(usd * 100) / 100, r: usd / (lots * 1000), lots: Math.round(lots * 100) / 100 };
+    var g = syGroup(e), ps = e.positions || [];
+    if(!g) return null;
+    var usd = 0, lots = 0, risk = 0;
+    for(var i = 0; i < 5; i++){
+      var p = ps[i]; if(p.exit === null || !(p.lots > 0)) return null;
+      usd += (p.exit - p.entry) * g.s * p.lots * 100; risk += Math.abs(p.entry - g.sl) * p.lots * 100; lots += p.lots;
+    }
+    return { usd: Math.round(usd * 100) / 100, r: risk > 0 ? usd / risk : 0, lots: Math.round(lots * 100) / 100, risk: Math.round(risk * 100) / 100 };
   }
   function normalizeSysDay(d){
     d = d && typeof d === "object" ? d : {};
@@ -6850,19 +6872,25 @@
     }
     function actualText(e){
       var a = syActual(e);
-      return a ? "Actual: " + (a.usd >= 0 ? "+$" : "−$") + Math.abs(a.usd).toFixed(2) + " · " + fmtR(a.r) + " on " + a.lots.toFixed(2) + " lots (before commission)" : "Fill in all 5 exits to see the real result.";
+      return a ? "Actual: " + (a.usd >= 0 ? "+$" : "−$") + Math.abs(a.usd).toFixed(2) + " · " + fmtR(a.r) + " on " + a.lots.toFixed(2) + " lots, $" + a.risk.toFixed(2) + " at risk (before commission)" : "Fill in all 5 entries and exits to see the real result.";
+    }
+    function groupText(e){
+      var g = syGroup(e);
+      return g ? "Group SL " + g.sl.toFixed(2) + " (100 pips from the worst fill) · basket BE after TP1 " + g.be.toFixed(2) + " (average of the other 4)" : "Type the entry to see the group SL and basket BE.";
     }
     function positionsHtml(e){
       syPrefill(e);
-      var dir = syDir(e), s = dir === "Buy" ? 1 : -1;
+      var g = syGroup(e);
       var linked = (e.logIds || []).filter(function(id){ return trades.some(function(t){ return t.id === id; }); }).length;
       return '<div class="sy-pos field-gap"><label>Your 5 positions (prices from MT5)</label>' +
-        '<div class="hint">Exits fill in from the result you pick. Type over them with your real MT5 closes.</div>' +
-        '<div class="table-wrap"><table class="mini-table sy-pos-table"><thead><tr><th>Part</th><th>Plan TP</th><th>Lots</th><th>Exit price</th><th>Closed by</th></tr></thead><tbody>' +
+        '<div class="hint">Type each fill. The worst fill gets TP1, the next TP2, the best is the runner. Exits fill in from the result; type over them with your real closes.</div>' +
+        '<div class="sy-group" id="sy-group">' + escapeHtml(groupText(e)) + "</div>" +
+        '<div class="table-wrap"><table class="mini-table sy-pos-table"><thead><tr><th class="sy-n">#</th><th>Entry</th><th>Lots</th><th>Gets</th><th>Exit price</th><th>Closed by</th></tr></thead><tbody>' +
         e.positions.map(function(p, i){
-          var plan = dir && e.entry !== null ? syPx(e.entry + s * SY_TPS[i] * 0.1).toFixed(2) : "—";
-          return "<tr><td>" + (i + 1) + '</td><td data-plan="' + i + '">' + plan + "</td>" +
+          return "<tr><td class=\"sy-n\">" + (i + 1) + "</td>" +
+            '<td><input type="text" inputmode="decimal" data-pk="entry" data-pi="' + i + '" value="' + (p.entry === null ? "" : p.entry.toFixed(2)) + '" placeholder="fill"></td>' +
             '<td><input type="text" inputmode="decimal" data-pk="lots" data-pi="' + i + '" value="' + (p.lots === null ? "" : p.lots) + '"></td>' +
+            '<td class="sy-gets" data-gets="' + i + '">' + (g ? "<b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "—") + "</td>" +
             '<td><input type="text" inputmode="decimal" data-pk="exit" data-pi="' + i + '" value="' + (p.exit === null ? "" : p.exit.toFixed(2)) + '" placeholder="price"></td>' +
             '<td><select data-pk="how" data-pi="' + i + '"><option value=""></option>' + SY_HOW.map(function(h){ return "<option" + (p.how === h ? " selected" : "") + ">" + h + "</option>"; }).join("") + "</select></td></tr>";
         }).join("") + "</tbody></table></div>" +
@@ -6871,6 +6899,21 @@
         '<button type="button" class="primary small" data-act="tsend">' + (linked ? "Save & update Trade Log" : "Save & send to Trade Log") + "</button>" +
         (linked ? '<span class="hint">Linked to ' + linked + " positions in the Trade Log (source Systems).</span>" : '<span class="hint">One tap: saves this trade and adds the 5 positions to the Trade Log as one idea.</span>') +
         "</div></div>";
+    }
+    // Refresh the worked-out cells without re-rendering the inputs (keeps the cursor while typing).
+    function refreshPos(){
+      if(!tdraft || !tdraft.positions || !tdraft.positions.length) return;
+      syPrefill(tdraft); var g = syGroup(tdraft);
+      tdraft.positions.forEach(function(p, i){
+        var q = function(sel){ return view.querySelector("#sy-ed " + sel); };
+        var gc = q('[data-gets="' + i + '"]'); if(gc) gc.innerHTML = g ? "<b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "—";
+        var en = q('input[data-pk="entry"][data-pi="' + i + '"]'); if(en && p.entryAuto && document.activeElement !== en) en.value = p.entry === null ? "" : p.entry.toFixed(2);
+        var ex = q('input[data-pk="exit"][data-pi="' + i + '"]'); if(ex && p.auto && document.activeElement !== ex) ex.value = p.exit === null ? "" : p.exit.toFixed(2);
+        var hs = q('select[data-pk="how"][data-pi="' + i + '"]'); if(hs && p.auto) hs.value = p.how;
+      });
+      var gr = $("sy-group"); if(gr) gr.textContent = groupText(tdraft);
+      var ac = $("sy-actual"); if(ac) ac.textContent = actualText(tdraft);
+      var rE = view.querySelector("#sy-ed .sy-r"); if(rE){ var r2 = syR(tdraft); rE.className = "sy-r " + rCls(r2); rE.textContent = r2 === null ? "" : fmtR(r2); }
     }
     function editorHtml(sys){
       var e = tdraft, t = syTimes(sys, date), r = syR(e), warns = syChecks(e), live = recOrNew().mode === "Live";
@@ -6956,7 +6999,7 @@
     // Sending again updates the same 5 (by id), so nothing is doubled.
     function sendToTradeLog(e){
       syPrefill(e);
-      var dir = syDir(e), s = dir === "Buy" ? 1 : -1, now = Date.now();
+      var dir = syDir(e), s = dir === "Buy" ? 1 : -1, now = Date.now(), g = syGroup(e);
       var pair = (settings.pairs || []).map(function(p){ return p.pair; }).filter(function(p){ return /XAU/i.test(p); })[0] || "XAUUSD";
       var time = "";
       if(e.candle){ var m = +e.candle.slice(0, 2) * 60 + +e.candle.slice(3) + 5; time = syHm(m); }   // entry = the trigger candle's close
@@ -6967,8 +7010,8 @@
         var rec = normalizeTrade(Object.assign({}, old || {}, {
           id: old ? old.id : makeId(), createdAt: old ? old.createdAt : now + i, updatedAt: now,
           date: e.date, time: time, pair: pair, direction: dir, source: "Systems", account: e.account,
-          entry: e.entry, stopLoss: syPx(e.entry - s * 10),
-          confirmation: e.system + " · part " + (i + 1) + " of 5 (TP" + (i + 1) + " " + syPx(e.entry + s * SY_TPS[i] * 0.1).toFixed(2) + ")",
+          entry: p.entry, stopLoss: g ? g.sl : syPx(p.entry - s * 10),
+          confirmation: e.system + " · " + (g ? "TP" + (g.rank[i] + 1) + " " + g.tp[i].toFixed(2) : "part " + (i + 1)) + " · group SL " + (g ? g.sl.toFixed(2) : "") + (g && g.rank[i] > 0 ? " · basket BE " + g.be.toFixed(2) : ""),
           closes: closed ? [{ type: p.how || "Force Close", price: p.exit, lots: p.lots }] : [],
           status: closed ? "Closed" : "Open", newIdea: i === 0,
           lesson: old ? old.lesson : (i === 0 ? e.notes : "")
@@ -7037,11 +7080,12 @@
       if(tg.id === "sy-day-notes"){ var r = recOrNew(); r.notes = tg.value; putRec(r); renderList(); return; }
       if(tg.dataset.pk && tdraft){
         var pi = +tg.dataset.pi, pos = tdraft.positions[pi]; if(!pos) return;
-        if(tg.dataset.pk === "lots") pos.lots = num(tg.value.replace(",", "."));
-        else if(tg.dataset.pk === "exit"){ pos.exit = num(tg.value.replace(",", ".")); pos.auto = false; }
+        var v = num(tg.value.replace(",", "."));
+        if(tg.dataset.pk === "lots") pos.lots = v;
+        else if(tg.dataset.pk === "entry"){ pos.entry = v; pos.entryAuto = v === null; }
+        else if(tg.dataset.pk === "exit"){ pos.exit = v; pos.auto = v === null; }
         else { pos.how = tg.value; pos.auto = false; }
-        var ac = $("sy-actual"); if(ac) ac.textContent = actualText(tdraft);
-        var rE = view.querySelector("#sy-ed .sy-r"); if(rE){ var r2 = syR(tdraft); rE.className = "sy-r " + rCls(r2); rE.textContent = r2 === null ? "" : fmtR(r2); }
+        refreshPos();
         return;
       }
       var k = tg.dataset.k; if(!k || !tdraft) return;
@@ -7052,16 +7096,8 @@
       // typing keeps the cursor: refresh only the levels, checks and R
       var box = view.querySelector('#sy-ed [data-calc="1"]'); if(box) box.textContent = levels(tdraft);
       var wl = view.querySelector("#sy-ed .warn-list"); if(wl) wl.innerHTML = syChecks(tdraft).map(function(w){ return '<div class="warn">' + escapeHtml(w) + "</div>"; }).join("");
-      // a new entry moves the pre-filled exits with it (only the ones not typed over)
-      if(k === "entry" && tdraft.positions && tdraft.positions.length){
-        syPrefill(tdraft); var dd = syDir(tdraft), sg = dd === "Buy" ? 1 : -1;
-        tdraft.positions.forEach(function(p, i){
-          var ei = view.querySelector('#sy-ed input[data-pk="exit"][data-pi="' + i + '"]'); if(ei && p.auto) ei.value = p.exit === null ? "" : p.exit.toFixed(2);
-          var hs = view.querySelector('#sy-ed select[data-pk="how"][data-pi="' + i + '"]'); if(hs && p.auto) hs.value = p.how;
-          var pl = view.querySelector('#sy-ed [data-plan="' + i + '"]'); if(pl) pl.textContent = dd && tdraft.entry !== null ? syPx(tdraft.entry + sg * SY_TPS[i] * 0.1).toFixed(2) : "—";
-        });
-        var ac2 = $("sy-actual"); if(ac2) ac2.textContent = actualText(tdraft);
-      }
+      // a new trade entry moves the entries and exits not typed over with it
+      if(k === "entry") refreshPos();
       var rEl = view.querySelector("#sy-ed .sy-r"); if(rEl){ var rr = syR(tdraft); rEl.className = "sy-r " + rCls(rr); rEl.textContent = rr === null ? "" : fmtR(rr); }
     });
     view.addEventListener("change", function(ev){
