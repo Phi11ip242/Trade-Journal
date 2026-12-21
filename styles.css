@@ -1440,3 +1440,20 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .sy-trade.on{ border-color: var(--gold, #d9a441); }
 .sy-ed{ border-top: 1px dashed var(--line, #2a2f3a); padding-top: 10px; margin-top: 4px; }
 #sy-day-mode{ margin-left: auto; }
+
+/* Systems tab: live trade positions (5 parts from MT5) */
+.sy-pos-table input{ width: 100%; min-width: 70px; box-sizing: border-box; padding: 6px 8px; }
+.sy-pos-table select{ min-width: 96px; padding: 6px 8px; }
+.sy-pos-table td{ vertical-align: middle; font-variant-numeric: tabular-nums; }
+.sy-actual{ font-variant-numeric: tabular-nums; font-weight: 600; margin: 8px 0; }
+.sy-send{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 6px; }
+.sy-send select{ margin-left: 6px; padding: 6px 8px; }
+.sy-pos-table input[data-pk="lots"]{ max-width: 80px; }
+.sy-pos-table input[data-pk="exit"]{ max-width: 130px; }
+@media (max-width: 520px){
+  .sy-pos-table th, .sy-pos-table td{ padding: 4px 3px; }
+  .sy-pos-table input{ min-width: 0; padding: 6px 4px; }
+  .sy-pos-table input[data-pk="lots"]{ width: 52px; }
+  .sy-pos-table input[data-pk="exit"]{ width: 82px; }
+  .sy-pos-table select{ min-width: 0; width: 74px; padding: 6px 2px; }
+}
