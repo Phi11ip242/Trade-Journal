@@ -6653,18 +6653,19 @@
   })();
 
   // ---------- Systems tab (19 Dec 2026) ----------
-  // Forward test of the three coded gold systems. One record per trade in settings.sysLog.
+  // Forward test of the four coded gold systems. One record per trade in settings.sysLog.
   var SY_SYSTEMS = [
-    { key: "MF", name: "Gold Midday Fade", orb: 15, offset: -165, kind: "fade", tested: { avg: 0.180, win: 74.3, perYear: 54 },
-      what: "15-minute box at 12:45 SAST (11:45 London), added 21 Dec 2026. Up-bias: buy a close below the box. Down-bias: sell a close above it." },
-    { key: "G30", name: "Gold 30", orb: 30, offset: 0, kind: "with", tested: { avg: 0.227, win: 73.5, perYear: 36 },
+    { key: "MF", name: "Gold Midday Fade", orb: 15, offset: -165, kind: "fade", tested: { avg: 0.176, win: 73.6, perYear: 52 },
+      what: "15-minute box at 06:45 New York (12:45 SAST in US summer, 13:45 SAST in US winter), added 21 Dec 2026. Up-bias: buy a close below the box. Down-bias: sell a close above it." },
+    { key: "G30", name: "Gold 30", orb: 30, offset: 0, kind: "with", tested: { avg: 0.217, win: 73.1, perYear: 35 },
       what: "30-minute ORB at the New York open. Trade the break in the bias direction." },
-    { key: "LF", name: "Gold Late Fade", orb: 15, offset: 60, kind: "fade", tested: { avg: 0.195, win: 72.1, perYear: 37 },
+    { key: "LF", name: "Gold Late Fade", orb: 15, offset: 60, kind: "fade", tested: { avg: 0.104, win: 68.9, perYear: 25 },
       what: "15-minute ORB one hour after the open. Up-bias: buy a close below the ORB. Down-bias: sell a close above it." },
-    { key: "EF", name: "Gold Evening Fade", orb: 15, offset: 120, kind: "fade", tested: { avg: 0.190, win: 76.1, perYear: 38 },
+    { key: "EF", name: "Gold Evening Fade", orb: 15, offset: 120, kind: "fade", tested: { avg: 0.202, win: 77.6, perYear: 26 },
       what: "Same as Late Fade, on a 15-minute ORB two hours after the open." }
   ];
-  var SY_TESTED_ALL = { avg: 0.186, win: 74, perYear: 140 };   // all four together, one trade at risk, 2-SL stop, 2020–2026
+  var SY_TESTED_ALL = { avg: 0.178, win: 73.4, perYear: 139 };   // all four together, one trade at risk, 2-SL stop, 2020–Dec 2026
+  // Per-system figures above are from the same four-together run (21 Dec 2026 recheck: a trade only frees the next one once TP1 has really hit; gap fills on stops).
   var SY_MODES = ["Backtest", "Forward test", "Live"];
   var SY_RESULTS = [["Straight SL", -1], ["TP1 then BE", 0.1], ["TP2 then BE", 0.3], ["TP3 then BE", 0.6],
     ["TP4, runner out at +100", 1.2], ["TP4, runner out at +150", 1.3], ["TP4, runner out at +200", 1.4], ["TP5 (+500)", 2], ["Closed early", null]];
