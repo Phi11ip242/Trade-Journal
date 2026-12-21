@@ -1457,3 +1457,18 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
   .sy-pos-table input[data-pk="exit"]{ width: 82px; }
   .sy-pos-table select{ min-width: 0; width: 74px; padding: 6px 2px; }
 }
+.sy-group{ font-variant-numeric: tabular-nums; font-size: 13px; margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: rgba(255,255,255,.04); }
+.sy-pos-table input[data-pk="entry"]{ max-width: 130px; }
+.sy-gets{ white-space: nowrap; font-size: 13px; }
+@media (max-width: 520px){
+  .sy-pos-table input[data-pk="entry"]{ width: 76px; }
+  .sy-pos-table input[data-pk="exit"]{ width: 76px; }
+  .sy-pos-table input[data-pk="lots"]{ width: 44px; }
+  .sy-gets{ font-size: 11px; white-space: normal; }
+  .sy-pos-table select{ width: 66px; }
+}
+@media (max-width: 520px){
+  .sy-pos-table .sy-n{ display: none; }
+  .sy-gets{ width: 58px; line-height: 1.25; }
+  .sy-gets b{ display: block; }
+}
