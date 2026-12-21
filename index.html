@@ -959,19 +959,19 @@
 
   <section id="view-systems" class="view hidden">
     <div class="panel">
-      <h2 class="form-title">Our 3 systems (gold, New York)</h2>
-      <div class="hint">Coded and tested on OANDA 1M data: learned on 2020–2022, checked once on 2023–2026. Times are SAST and move one hour later when the US is on winter time (first Sunday in November to the second Sunday in March). One trade at risk at a time across all three systems. Max 2 trades per box.</div>
+      <h2 class="form-title">Our 4 systems (gold)</h2>
+      <div class="hint">Coded and tested on OANDA 1M data: learned on 2020–2022, checked once on 2023–2026. Times are SAST and move one hour later when the US is on winter time (first Sunday in November to the second Sunday in March). One trade at risk at a time across all four systems. Max 2 trades per box.</div>
       <div id="sy-cards" class="sy-cards field-gap"></div>
       <details class="field-gap">
-        <summary>Shared rules (all three systems)</summary>
+        <summary>Shared rules (all four systems)</summary>
         <ol class="sy-rules">
           <li><b>Bias at each box's start time:</b> read the EMAs on 4H, 1H, 30M and 15M exactly as they show on screen at that moment, open candles included. EMAs 25 / 50 / 100 / 200 in perfect order on all four, current price beyond the 25.</li>
-          <li><b>Trigger:</b> a 5M candle closes outside the box (even by 0.01). Enter at its close. Gold 30 trades breaks in the bias direction; the two Fades trade breaks against the bias, entering with the bias.</li>
+          <li><b>Trigger:</b> a 5M candle closes outside the box (even by 0.01). Enter at its close. Gold 30 trades breaks in the bias direction; the three Fades (Midday, Late, Evening) trade breaks against the bias, entering with the bias.</li>
           <li><b>Re-entry:</b> after any close outside the box, the next trigger needs a 5M close back inside the box (then the next close outside is the entry), or a 5M candle that wicks into the box and closes outside again (that candle is the entry).</li>
           <li><b>SL 100 pips.</b> Five equal parts: TP +50 / +100 / +150 / +200 / +500.</li>
           <li><b>BE at TP1.</b> At TP4 the runner's SL goes to +100; to +150 once price reaches +300; to +200 once it reaches +400.</li>
           <li><b>Hold</b> past the window until SL or TP5. Each box stops giving triggers at the end of its window.</li>
-          <li><b>2 SLs back to back = done for the day</b> on all three systems (BE trades don't count as SLs).</li>
+          <li><b>2 SLs back to back = done for the day</b> on all four systems (BE trades don't count as SLs).</li>
         </ol>
       </details>
     </div>
