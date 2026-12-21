@@ -6655,6 +6655,8 @@
   // ---------- Systems tab (19 Dec 2026) ----------
   // Forward test of the three coded gold systems. One record per trade in settings.sysLog.
   var SY_SYSTEMS = [
+    { key: "MF", name: "Gold Midday Fade", orb: 15, offset: -165, kind: "fade", tested: { avg: 0.180, win: 74.3, perYear: 54 },
+      what: "15-minute box at 12:45 SAST (11:45 London), added 21 Dec 2026. Up-bias: buy a close below the box. Down-bias: sell a close above it." },
     { key: "G30", name: "Gold 30", orb: 30, offset: 0, kind: "with", tested: { avg: 0.227, win: 73.5, perYear: 36 },
       what: "30-minute ORB at the New York open. Trade the break in the bias direction." },
     { key: "LF", name: "Gold Late Fade", orb: 15, offset: 60, kind: "fade", tested: { avg: 0.195, win: 72.1, perYear: 37 },
@@ -6662,7 +6664,7 @@
     { key: "EF", name: "Gold Evening Fade", orb: 15, offset: 120, kind: "fade", tested: { avg: 0.190, win: 76.1, perYear: 38 },
       what: "Same as Late Fade, on a 15-minute ORB two hours after the open." }
   ];
-  var SY_TESTED_ALL = { avg: 0.178, win: 73.4, perYear: 88 };
+  var SY_TESTED_ALL = { avg: 0.186, win: 74, perYear: 140 };   // all four together, one trade at risk, 2-SL stop, 2020–2026
   var SY_MODES = ["Backtest", "Forward test", "Live"];
   var SY_RESULTS = [["Straight SL", -1], ["TP1 then BE", 0.1], ["TP2 then BE", 0.3], ["TP3 then BE", 0.6],
     ["TP4, runner out at +100", 1.2], ["TP4, runner out at +150", 1.3], ["TP4, runner out at +200", 1.4], ["TP5 (+500)", 2], ["Closed early", null]];
@@ -6750,7 +6752,7 @@
     var view = $("view-systems"); if(!view) return;
     var date = "", statMode = "", ed = null, tdraft = null, armed = "";
     var SY_OUT = ["No trigger", "Skipped (in a trade)", "Traded"], SY_TFS = ["15M", "30M", "1H", "4H"];
-    var SHORT = { G30: "Gold 30", LF: "Late Fade", EF: "Evening Fade" };
+    var SHORT = { MF: "Midday Fade", G30: "Gold 30", LF: "Late Fade", EF: "Evening Fade" };
     function log(){ return settings.sysLog || (settings.sysLog = []); }
     function days(){ return settings.sysDays || (settings.sysDays = []); }
     function fmtR(v){ return v === null || v === undefined || isNaN(v) ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
@@ -6849,10 +6851,10 @@
         return [sys.name, ch.length, bd, syStats(tl.filter(function(e){ return e.system === sys.name; })), sys.tested];
       });
       var allCh = 0, allB = 0; rows.forEach(function(x){ allCh += x[1]; allB += x[2]; });
-      rows.push(["All three", allCh, allB, syStats(tl.filter(function(e){ return sySys(e.system); })), SY_TESTED_ALL]);
+      rows.push(["All four", allCh, allB, syStats(tl.filter(function(e){ return sySys(e.system); })), SY_TESTED_ALL]);
       var sk = syStats(log().filter(function(e){ return e.skipped && (!statMode || e.mode === statMode); }));
       $("sy-stats").innerHTML = '<div class="table-wrap"><table class="mini-table sy-table"><thead><tr><th>Box</th><th>Box checks</th><th>Bias</th><th>Trades</th><th>TP1 hit</th><th>Straight SL</th><th>Avg R</th><th>Tested avg</th><th>Total R</th><th>Max DD</th><th>Worst SL streak</th><th>Rules followed</th></tr></thead><tbody>' +
-        rows.map(function(x){ var s = x[3]; return "<tr" + (x[0] === "All three" ? ' class="sy-total"' : "") + "><td>" + escapeHtml(x[0]) + "</td><td>" + x[1] + "</td><td>" + x[2] + (x[1] ? " (" + Math.round(100 * x[2] / x[1]) + "%)" : "") + "</td><td>" + s.n + "</td><td>" + pc(s.win) + ' <span class="hint">(' + x[4].win + "%)</span></td><td>" + pc(s.sl) +
+        rows.map(function(x){ var s = x[3]; return "<tr" + (x[0] === "All four" ? ' class="sy-total"' : "") + "><td>" + escapeHtml(x[0]) + "</td><td>" + x[1] + "</td><td>" + x[2] + (x[1] ? " (" + Math.round(100 * x[2] / x[1]) + "%)" : "") + "</td><td>" + s.n + "</td><td>" + pc(s.win) + ' <span class="hint">(' + x[4].win + "%)</span></td><td>" + pc(s.sl) +
           '</td><td class="' + rCls(s.avg) + '">' + fmtR(s.avg) + "</td><td>" + fmtR(x[4].avg) + '</td><td class="' + rCls(s.tot) + '">' + (s.n ? fmtR(s.tot) : "—") + "</td><td>" + (s.n ? s.dd.toFixed(2) + "R" : "—") + "</td><td>" + s.streak + "</td><td>" + pc(s.rules) + "</td></tr>"; }).join("") +
         "</tbody></table></div>" +
         (sk.n ? '<div class="hint field-gap">Skipped while already in a trade: ' + sk.n + " · would have made " + fmtR(sk.tot) + "</div>" : "") +
