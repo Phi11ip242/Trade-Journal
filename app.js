@@ -269,6 +269,7 @@
       emaLog: [],                         // EMA Tester: one record per day (London open to New York close)
       sysLog: [],                         // Systems tab: one record per system trade (Gold 30 / Late Fade / Evening Fade)
       sysDays: [],                        // Systems tab day log: one record per day checked, bias + what happened per box
+      sysHealth: { checked: [], scope: "real" }, // Systems health check: dates it was reviewed (+ the verdict then), and which trades it reads
       orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
       hiddenTabs: HIDE_TABS_DEFAULT.slice(), // tabs hidden from the tab bar (Settings → Tabs)
       emaNotes: "",                       // EMA Tester: free notes / rules in progress
@@ -964,6 +965,10 @@
     d.emaLog = normalizeEmaLog(s.emaLog);
     d.sysLog = normalizeSysLog(s.sysLog);
     d.sysDays = normalizeSysDays(s.sysDays);
+    var sh = (s.sysHealth && typeof s.sysHealth === "object") ? s.sysHealth : {};
+    d.sysHealth = { scope: sh.scope === "all" ? "all" : "real",
+      checked: (Array.isArray(sh.checked) ? sh.checked : []).filter(function(c){ return c && /^\d{4}-\d{2}-\d{2}$/.test(c.date || ""); }).slice(-60)
+        .map(function(c){ return { date: c.date, verdict: ["Continue", "Caution", "Pause"].indexOf(c.verdict) >= 0 ? c.verdict : "", note: String(c.note || "").slice(0, 500) }; }) };
     d.tabsV = TABS_V;
     d.hiddenTabs = Array.isArray(s.hiddenTabs) && (Number(s.tabsV) || 0) >= TABS_V ? s.hiddenTabs.filter(function(x){ return HIDEABLE_TABS.some(function(t){ return t[0] === x; }); }) : HIDE_TABS_DEFAULT.slice();
     d.orbShow = Array.isArray(s.orbShow) ? s.orbShow.filter(function(x){ return ["Asia", "London", "NY", "NYPM"].indexOf(x) >= 0; }) : null;
@@ -6824,6 +6829,55 @@
     return { n: n, tot: tot, avg: n ? tot / n : null, win: n ? 100 * win / n : null, sl: n ? 100 * sl / n : null, dd: dd, streak: worst, rules: list.length ? 100 * ok / list.length : null };
   }
 
+  // ---- Systems health check ----
+  // Early warnings that the 2020-26 gold market (where the 4 systems were proven) is changing. Each line compares the
+  // recent trades with what the coded test saw: 2020-26 (good years) vs 2013-19 (when the same rules made nothing).
+  // Status: ok / warn / bad / wait (not enough trades yet). Verdict: Continue / Caution / Pause.
+  var SY_TP3 = ["TP3 then BE", "TP4, runner out at +100", "TP4, runner out at +150", "TP4, runner out at +200", "TP5 (+500)"];
+  function syHealth(list, today){
+    var tr = list.filter(function(e){ return !e.skipped && sySys(e.system) && syR(e) !== null; })
+      .sort(function(a, b){ return (a.date + (a.candle || "")) < (b.date + (b.candle || "")) ? -1 : 1; });
+    var rs = tr.map(syR), n = rs.length;
+    var last = function(k){ return tr.slice(-k); }, mean = function(a){ return a.length ? a.reduce(function(x, y){ return x + y; }, 0) / a.length : null; };
+    // equity: drawdown now, trades since the last high, SL streak now
+    var eq = 0, peak = 0, since = 0, run = 0, maxRun = 0;
+    rs.forEach(function(r){ eq += r; if(eq >= peak - 1e-9){ peak = eq; since = 0; } else since++; if(r < -0.5){ run++; maxRun = Math.max(maxRun, run); } else if(r > 0.05) run = 0; });
+    var ddNow = peak - eq;
+    var l100 = rs.slice(-100), l50 = last(50);
+    var tp1 = l50.filter(function(e){ var r = syR(e); return e.result ? e.result !== "Straight SL" && !(e.result === "Closed early" && r <= 0) : r > 0.05; }).length;
+    var sl = l50.filter(function(e){ return syR(e) < -0.5; }).length;
+    var tp3 = l50.filter(function(e){ return SY_TP3.indexOf(e.result) >= 0 || (syR(e) >= 0.55 && !e.result); }).length;
+    // setups a month: the last 3 full calendar months that have any logged day
+    var ym = (today || "").slice(0, 7), months = {};
+    tr.forEach(function(e){ var m = e.date.slice(0, 7); if(m < ym) months[m] = (months[m] || 0) + 1; });
+    var mk = Object.keys(months).sort().slice(-3), perMonth = mk.length ? mk.reduce(function(a, m){ return a + months[m]; }, 0) / mk.length : null;
+    function grade(v, okF, badF, minN, haveN){ if(v === null || haveN < minN) return "wait"; return okF(v) ? "ok" : badF(v) ? "bad" : "warn"; }
+    var pct = function(k, of){ return of ? 100 * k / of : null; };
+    var lines = [
+      { key: "avg100", name: "Avg R, last 100 trades", val: mean(l100), fmt: "r", good: "never below +0.03R", bad: "fell to −0.14R",
+        st: grade(mean(l100), function(v){ return v >= 0.05; }, function(v){ return v < 0; }, 30, n), need: 30,
+        note: n < 100 ? "over the " + n + " trades so far" : "" },
+      { key: "dd", name: "Drawdown now", val: n ? ddNow : null, fmt: "R", good: "max 8.4R", bad: "up to 17.2R",
+        st: grade(n ? ddNow : null, function(v){ return v < 6; }, function(v){ return v > 10; }, 1, n), need: 1 },
+      { key: "streak", name: "SLs in a row (now · worst)", val: n ? run : null, val2: maxRun, fmt: "n", good: "max 3", bad: "up to 6",
+        st: grade(n ? Math.max(run, maxRun) : null, function(v){ return v <= 2; }, function(v){ return v >= 5; }, 1, n), need: 1 },
+      { key: "since", name: "Trades since the last equity high", val: n ? since : null, fmt: "n", good: "max 82", bad: "up to 393",
+        st: grade(n ? since : null, function(v){ return v < 80; }, function(v){ return v > 120; }, 1, n), need: 1 },
+      { key: "tp1", name: "TP1 hit, last 50 trades", val: pct(tp1, l50.length), fmt: "%", good: "69–78%", bad: "61–68%",
+        st: grade(pct(tp1, l50.length), function(v){ return v >= 69; }, function(v){ return v < 65; }, 30, n), need: 30 },
+      { key: "sl", name: "Full SL, last 50 trades", val: pct(sl, l50.length), fmt: "%", good: "22–31%", bad: "30–39%",
+        st: grade(pct(sl, l50.length), function(v){ return v <= 31; }, function(v){ return v > 35; }, 30, n), need: 30 },
+      { key: "tp3", name: "Reached TP3 or further, last 50", val: pct(tp3, l50.length), fmt: "%", good: "25–39%", bad: "19–31%",
+        st: grade(pct(tp3, l50.length), function(v){ return v >= 28; }, function(v){ return v < 22; }, 30, n), need: 30 },
+      { key: "month", name: "Trades a month (last 3 full months)", val: perMonth, fmt: "m", good: "median 10", bad: "median 6",
+        st: mk.length < 3 ? "wait" : perMonth >= 8 ? "ok" : perMonth < 6 ? "bad" : "warn", need: 0, note: mk.length < 3 ? "needs 3 full months" : "" }
+    ];
+    var bad = lines.filter(function(l){ return l.st === "bad"; }).length, warn = lines.filter(function(l){ return l.st === "warn"; }).length;
+    var a100 = lines[0], dd = lines[1];
+    var verdict = (a100.st === "bad" && n >= 50 && dd.val > 10) || bad >= 3 ? "Pause" : (bad >= 1 || warn >= 2) ? "Caution" : "Continue";
+    return { n: n, lines: lines, bad: bad, warn: warn, verdict: verdict };
+  }
+
   (function(){
     function $(id){ return document.getElementById(id); }
     var view = $("view-systems"); if(!view) return;
@@ -6987,7 +7041,48 @@
       var n = $("sy-day-notes"); if(document.activeElement !== n) n.value = r.notes || "";
     }
 
+    function health(){ return settings.sysHealth || (settings.sysHealth = { checked: [], scope: "real" }); }
+    function renderHealth(){
+      var box = $("sy-health"); if(!box) return;
+      var hs = health(), today = todayStr();
+      var list = log().filter(function(e){ return hs.scope === "all" || e.mode === "Live" || e.mode === "Forward test"; });
+      var h = syHealth(list, today);
+      var lastCheck = hs.checked.length ? hs.checked[hs.checked.length - 1] : null;
+      var daysSince = lastCheck ? Math.round((new Date(today + "T12:00:00") - new Date(lastCheck.date + "T12:00:00")) / 864e5) : null;
+      var due = daysSince === null || daysSince >= 30;
+      var fmt = function(l){
+        if(l.val === null) return "—";
+        if(l.fmt === "r") return fmtR(l.val);
+        if(l.fmt === "R") return l.val.toFixed(1) + "R";
+        if(l.fmt === "%") return l.val.toFixed(0) + "%";
+        if(l.fmt === "m") return l.val.toFixed(1);
+        return String(l.val) + (l.val2 !== undefined ? " · " + l.val2 : "");
+      };
+      var lab = { ok: "OK", warn: "Watch", bad: "Warning", wait: "Not enough yet" };
+      var vText = {
+        Continue: "Trading like 2020–26. Keep your normal size.",
+        Caution: "Stay at the minimum size (0.01 × 5) and keep logging. Check again next month.",
+        Pause: "Minimum size only, or stop. Keep logging days without trading and review it together before going back."
+      }[h.verdict];
+      box.innerHTML =
+        '<div class="sy-hc-top">' +
+          (h.n < 30 && h.verdict === "Continue"
+            ? '<div class="sy-hc-verdict hc-continue"><b>Early days</b><span>' + escapeHtml("Only " + h.n + " trade" + (h.n === 1 ? "" : "s") + " so far — most lines need about 30 before they count. Keep going at your planned size and keep an eye on the drawdown and SL-streak lines.") + "</span></div>"
+            : '<div class="sy-hc-verdict hc-' + h.verdict.toLowerCase() + '"><b>' + h.verdict + "</b><span>" + escapeHtml(vText) + "</span></div>") +
+          '<div class="sy-hc-scope bt-chips">' + chip('data-hscope="real"', "Live + forward test", hs.scope === "real") + chip('data-hscope="all"', "Include backtests", hs.scope === "all") + "</div>" +
+        "</div>" +
+        (due ? '<div class="sy-hc-due">Monthly health check ' + (lastCheck ? "due — last one " + daysSince + " days ago (" + escapeHtml(lastCheck.date) + ")" : "not done yet") + ". Read the lines below, then tap \"Mark checked\".</div>" : "") +
+        '<div class="table-wrap"><table class="mini-table sy-hc-table"><thead><tr><th>Sign</th><th>Now</th><th>Status</th><th>Good years 2020–26</th><th>Bad years 2013–19</th></tr></thead><tbody>' +
+        h.lines.map(function(l){
+          return "<tr><td>" + escapeHtml(l.name) + (l.note ? '<div class="hint">' + escapeHtml(l.note) + "</div>" : "") + '<div class="hc-ref">Good years ' + escapeHtml(l.good) + " · bad " + escapeHtml(l.bad) + "</div></td><td>" + fmt(l) + '</td><td><span class="hc-pill hc-' + l.st + '">' + lab[l.st] + "</span></td><td>" + escapeHtml(l.good) + "</td><td>" + escapeHtml(l.bad) + "</td></tr>";
+        }).join("") + "</tbody></table></div>" +
+        '<div class="sy-hc-rules hint"><b>How it decides:</b> Continue = no warnings and at most 1 "watch". Caution = any warning, or 2+ "watch". Pause = avg R over the last 100 below 0 together with a drawdown over 10R, or 3+ warnings. One bad week means nothing — judge it monthly. Lines need about 30 trades before they count.</div>' +
+        '<div class="sy-hc-check"><input type="text" id="sy-hc-note" placeholder="Note for this check (optional): what you decided and why">' +
+          '<button type="button" class="primary small" data-act="hcheck">Mark checked today</button></div>' +
+        (hs.checked.length ? '<div class="hint">Checks: ' + hs.checked.slice(-6).reverse().map(function(c){ return escapeHtml(c.date) + " " + escapeHtml(c.verdict) + (c.note ? " — " + escapeHtml(c.note) : ""); }).join(" · ") + "</div>" : "");
+    }
     function renderStats(){
+      renderHealth();
       $("sy-filter").innerHTML = [["", "All"]].concat(SY_MODES.map(function(m){ return [m, m]; })).map(function(m){ return chip('data-m="' + escapeHtml(m[0]) + '"', m[1], statMode === m[0]); }).join("");
       var dl = days().filter(function(d){ return !statMode || d.mode === statMode; });
       var tl = log().filter(function(e){ return !e.skipped && (!statMode || e.mode === statMode); });
@@ -7062,6 +7157,12 @@
       if(d.nav){ setDate(nextWeekday(date, +d.nav)); return; }
       if(d.day){ setDate(d.day); $("sy-day").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
       if(d.m !== undefined){ statMode = d.m; renderStats(); return; }
+      if(d.hscope){ health().scope = d.hscope; saveSettings(); renderHealth(); return; }
+      if(d.act === "hcheck"){
+        var hs0 = health(), h0 = syHealth(log().filter(function(e){ return hs0.scope === "all" || e.mode === "Live" || e.mode === "Forward test"; }), todayStr());
+        var nt = $("sy-hc-note"); hs0.checked = hs0.checked.filter(function(c){ return c.date !== todayStr(); }).concat([{ date: todayStr(), verdict: h0.verdict, note: nt ? nt.value.trim().slice(0, 500) : "" }]);
+        saveSettings(); renderHealth(); return;
+      }
       if(d.mode){ var r0 = recOrNew(); r0.mode = d.mode; putRec(r0); renderRows(); renderStats(); renderList(); return; }
       if(d.bias || d.off || d.out){
         var r = recOrNew(), c = r.checks[d.sys], sys = sysByKey(d.sys);
