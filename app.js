@@ -7181,7 +7181,10 @@
       if(d.add){
         var s = sysByKey(d.add), rc = recOrNew();
         ed = { sys: d.add, id: "new" }; armed = "";
-        tdraft = normalizeSysEntry({ date: date, system: s.name, mode: rc.mode, bias: rc.checks[d.add].bias, aligned: true });
+        // 2nd / 3rd entry from the same box: the box is the same, so its high and low come over from the earlier trade
+        var same = tradesOn(date, s.name).filter(function(x){ return x.orbHigh !== null || x.orbLow !== null; })[0];
+        tdraft = normalizeSysEntry({ date: date, system: s.name, mode: rc.mode, bias: rc.checks[d.add].bias, aligned: true,
+          orbHigh: same ? same.orbHigh : null, orbLow: same ? same.orbLow : null, account: same ? same.account : "" });
         renderRows(); return;
       }
       if(d.edit){
