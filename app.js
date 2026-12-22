@@ -6677,7 +6677,7 @@
   // Per-system figures above are from the same four-together run (21 Dec 2026 recheck: a trade only frees the next one once TP1 has really hit; gap fills on stops).
   var SY_MODES = ["Backtest", "Forward test", "Live"];
   var SY_RESULTS = [["Straight SL", -1], ["TP1 then BE", 0.1], ["TP2 then BE", 0.3], ["TP3 then BE", 0.6],
-    ["TP4, runner out at +100", 1.2], ["TP4, runner out at +150", 1.3], ["TP4, runner out at +200", 1.4], ["TP5 (+500)", 2], ["Closed early", null]];
+    ["TP4, runner out at +100", 1.2], ["TP4, runner out at +150", 1.3], ["TP4, runner out at +200", 1.4], ["TP5 (+500)", 2], ["Closed early", null], ["Still running", null]];   // still running = not counted until it's finished
   function syResultNames(){ return SY_RESULTS.map(function(r){ return r[0]; }); }
   function normalizeSysEntry(e){
     e = e && typeof e === "object" ? e : {};
@@ -6695,7 +6695,7 @@
       logIds: (Array.isArray(e.logIds) ? e.logIds : []).slice(0, 5).map(str), account: str(e.account),
       createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || 0 };
   }
-  var SY_HOW = ["TP1", "TP2", "TP3", "TP4", "TP5", "BE", "SL", "Trail SL", "Force Close"];
+  var SY_HOW = ["TP1", "TP2", "TP3", "TP4", "TP5", "BE", "SL", "Trail SL", "Force Close", "Running"];   // Running = position still open
   var SY_TPS = [50, 100, 150, 200, 500];
   function syPx(v){ return Math.round(v * 100) / 100; }
   // The basket of 5 fills, the way Phillip runs it live:
@@ -6753,14 +6753,16 @@
   // R = $ result / $ at risk to the group SL (1 lot = $10 a pip).
   function syActual(e){
     var g = syGroup(e); if(!g) return null;
-    var usd = 0, lots = 0, risk = 0, plan = 0;
+    var usd = 0, lots = 0, risk = 0, plan = 0, open = 0;
     for(var i = 0; i < 5; i++){
-      var p = e.positions[i], x = syExitOf(e, g, i);
+      var p = e.positions[i];
+      if(p.how === "Running" && p.lots > 0){ open++; risk += Math.abs(g.en[i] - g.sl) * p.lots * 100; lots += p.lots; continue; }   // still open: nothing banked yet
+      var x = syExitOf(e, g, i);
       if(!x || !(p.lots > 0)) return null;
       if(x.plan) plan++;
       usd += (x.px - g.en[i]) * g.s * p.lots * 100; risk += Math.abs(g.en[i] - g.sl) * p.lots * 100; lots += p.lots;
     }
-    return { usd: Math.round(usd * 100) / 100, r: risk > 0 ? usd / risk : 0, lots: Math.round(lots * 100) / 100, risk: Math.round(risk * 100) / 100, plan: plan };
+    return { usd: Math.round(usd * 100) / 100, r: risk > 0 ? usd / risk : 0, lots: Math.round(lots * 100) / 100, risk: Math.round(risk * 100) / 100, plan: plan, open: open };
   }
   function normalizeSysDay(d){
     d = d && typeof d === "object" ? d : {};
@@ -6794,7 +6796,9 @@
   }
   function sySys(name){ return SY_SYSTEMS.filter(function(x){ return x.name === name; })[0] || null; }
   function syDir(e){ return e.bias === "Up" ? "Buy" : e.bias === "Down" ? "Sell" : ""; }
+  function syRunning(e){ return e.result === "Still running" || (e.positions || []).some(function(p){ return p.how === "Running"; }); }
   function syR(e){
+    if(syRunning(e)) return null;                       // not finished: kept out of every stat until it is
     if(e.mode === "Live"){ var a = syActual(e); if(a) return Math.round(a.r * 1000) / 1000; }
     var r = SY_RESULTS.filter(function(x){ return x[0] === e.result; })[0];
     if(!r) return null;
@@ -6942,7 +6946,8 @@
     }
     function actualText(e){
       var a = syActual(e);
-      if(!a) return "Tap how each position closed (and type the closes) to see the real result.";
+      if(!a) return "Tap how each position closed (and type the closes) to see the real result. Still in the trade? Tap \"Still open\" on the ones still running.";
+      if(a.open) return "Still running: " + (a.usd >= 0 ? "+$" : "−$") + Math.abs(a.usd).toFixed(2) + " banked on " + (5 - a.open) + " closed position" + (5 - a.open === 1 ? "" : "s") + ", " + a.open + " still open. It counts in the stats once all are closed.";
       return "Result: " + (a.usd >= 0 ? "+$" : "−$") + Math.abs(a.usd).toFixed(2) + " · " + fmtR(a.r) + " on " + a.lots.toFixed(2) + " lots, $" + a.risk.toFixed(2) + " at risk (before commission)" +
         (a.plan ? " — " + a.plan + " exit" + (a.plan === 1 ? "" : "s") + " still at the plan price, type the real close" + (a.plan === 1 ? "" : "s") : "");
     }
@@ -6951,6 +6956,7 @@
       return g ? "Group SL " + g.sl.toFixed(2) + " (100 pips from the worst fill) · basket BE after TP1 " + g.be.toFixed(2) : "Type the entry to see the group SL and basket BE.";
     }
     function legPips(e, g, i){
+      if(e.positions[i].how === "Running") return "open";
       var x = g ? syExitOf(e, g, i) : null; if(!x) return "";
       var v = Math.round((x.px - g.en[i]) * g.s * 10 * 10) / 10;
       return (v > 0 ? "+" : "") + v + " pips" + (x.plan ? " (plan)" : "");
@@ -6964,7 +6970,7 @@
         '<label>#' + (i + 1) + ' <input type="text" inputmode="decimal" data-pk="entry" data-pi="' + i + '" value="' + (p.entry === null ? "" : p.entry.toFixed(2)) + '" placeholder="' + (e.entry === null ? "entry" : e.entry.toFixed(2)) + '"></label>' +
         '<label>Lots <input type="text" inputmode="decimal" class="sy-lots" data-pk="lots" data-pi="' + i + '" value="' + (p.lots === null ? "" : p.lots) + '"></label>' +
         '<span class="sy-gets" data-gets="' + i + '">' + (g ? "Plan <b>" + tpName + "</b> " + g.tp[i].toFixed(2) : "") + "</span>" +
-        '<div class="bt-chips">' + [1, 2, 3, 4, 5].map(function(k){ var nm = "TP" + k; return chip(nm, nm, " ot-tp" + (nm === tpName && p.how !== nm ? " sy-sugg" : "")); }).join("") + chip("BE", "BE", " ot-be") + chip("SL", "SL", " ot-sl") + chip("Trail SL", "Trail SL", "") + chip("Force Close", "Closed by hand", "") + "</div>" +
+        '<div class="bt-chips">' + [1, 2, 3, 4, 5].map(function(k){ var nm = "TP" + k; return chip(nm, nm, " ot-tp" + (nm === tpName && p.how !== nm ? " sy-sugg" : "")); }).join("") + chip("BE", "BE", " ot-be") + chip("SL", "SL", " ot-sl") + chip("Trail SL", "Trail SL", "") + chip("Force Close", "Closed by hand", "") + chip("Running", "Still open", " sy-run") + "</div>" +
         '<label class="et-legx">Exit <input type="text" inputmode="decimal" data-pk="exit" data-pi="' + i + '" value="' + (p.exit === null ? "" : p.exit.toFixed(2)) + '" placeholder="' + (hint === null ? "price" : hint.toFixed(2)) + '"></label>' +
         '<span class="et-legp" data-lp="' + i + '">' + legPips(e, g, i) + "</span></div>";
     }
@@ -7034,7 +7040,7 @@
           (c.bias === "No bias" ? '<div class="sy-sub"><span class="hint">Out of line:</span>' + SY_TFS.map(function(tf){ return chip('data-off="' + tf + '" data-sys="' + sys.key + '"', tf, c.off.indexOf(tf) >= 0, " small"); }).join("") + "</div>" : "") +
           (bias ? '<div class="sy-sub"><span class="hint">What happened:</span>' + SY_OUT.map(function(o){ return chip('data-out="' + o + '" data-sys="' + sys.key + '"', o, c.outcome === o, " small"); }).join("") + "</div>" : "") +
           (trades.length ? '<div class="sy-trades">' + trades.map(function(e){ var rr = syR(e);
-            return '<button type="button" class="sy-trade' + (ed && ed.id === e.id ? " on" : "") + '" data-edit="' + escapeHtml(e.id) + '" data-sys="' + sys.key + '">' + escapeHtml([e.candle || "?", syDir(e), e.entry !== null ? "@ " + e.entry : "", e.result || "no result yet", e.skipped ? "skipped" : ""].filter(Boolean).join(" · ")) +
+            return '<button type="button" class="sy-trade' + (ed && ed.id === e.id ? " on" : "") + '" data-edit="' + escapeHtml(e.id) + '" data-sys="' + sys.key + '">' + escapeHtml([e.candle || "?", syDir(e), e.entry !== null ? "@ " + e.entry : "", syRunning(e) ? "still running" : (e.result || "no result yet"), e.skipped ? "skipped" : ""].filter(Boolean).join(" · ")) +
               (rr === null ? "" : ' <strong class="' + rCls(rr) + '">' + fmtR(rr) + "</strong>") + "</button>"; }).join("") + "</div>" : "") +
           (ed && ed.sys === sys.key ? editorHtml(sys) : (bias ? '<div><button type="button" class="ghost small" data-add="' + sys.key + '">+ Add trade</button></div>' : "")) +
           "</div>";
@@ -7187,7 +7193,8 @@
         syFill(tdraft); var first = tdraft.positions.filter(function(p){ return p.entry !== null; })[0];
         var v5 = first ? first.entry : tdraft.entry; tdraft.positions.forEach(function(p){ p.entry = v5; }); renderRows(); return;
       }
-      if(d.res){ tdraft.result = tdraft.result === d.res ? "" : d.res; armed = ""; if(recOrNew().mode === "Live"){ syFill(tdraft); var hw = syPlanHows(tdraft); if(hw) tdraft.positions.forEach(function(p, i){ p.how = hw[i]; }); } renderRows(); return; }
+      if(d.res){ tdraft.result = tdraft.result === d.res ? "" : d.res; armed = ""; if(recOrNew().mode === "Live"){ syFill(tdraft); var hw = syPlanHows(tdraft); if(hw) tdraft.positions.forEach(function(p, i){ p.how = hw[i]; });
+          else if(tdraft.result === "Still running") tdraft.positions.forEach(function(p){ if(!p.how) p.how = "Running"; }); } renderRows(); return; }
       if(d.act === "tcancel"){ ed = null; tdraft = null; armed = ""; renderRows(); return; }
       if(d.act === "tsave" || d.act === "tsend"){
         var rcd = recOrNew(), sy = sysByKey(ed.sys);

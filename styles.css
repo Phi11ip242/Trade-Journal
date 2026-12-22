@@ -683,6 +683,7 @@ footer{
 }
 .sy-hc-table td:first-child{ white-space: normal; }
 .bt-chip.sy-sugg{ outline: 1px dashed rgba(96,165,250,.7); outline-offset: 1px; }   /* the TP this fill would get by order (a hint only) */
+.bt-chip.sy-run.on{ background: rgba(96,165,250,.18); border-color: rgba(96,165,250,.6); color: #93c5fd; }
 .pairs-title{ margin-top: 20px; }
 .pair-rows{ display: flex; flex-direction: column; gap: 8px; }
 .pair-row{
