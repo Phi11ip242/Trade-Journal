@@ -64,7 +64,7 @@
       "<br>Pick it by when you <em>entered</em> the trade, not when you log it.";
   }
   var DIRECTIONS = ["Buy", "Sell"];
-  var SOURCES = ["Premium", "Aaron", "Thomas", "Lina", "Own Trade", "Brother", "Systems"];   // Systems = the 4 coded gold systems (bot or by hand)
+  var SOURCES = ["Premium", "Aaron", "Thomas", "Lina", "Own Trade", "Brother"];   // system trades = Own Trade + a system tag (trade.system)
   // Renamed 23 Nov 2026 (all three are Grind Room traders): old stored names map on load.
   var RENAMED_SOURCES = { "Grind Room": "Aaron", "Institutional": "Thomas" };
   // Sources no longer traded: old trades keep them so the history and
@@ -998,7 +998,7 @@
   // status). Anything derived (pips, P/L, idea, balance) is recalculated on
   // render and never stored.
   var TRADE_KEYS = ["id", "createdAt", "updatedAt", "date", "session", "pair", "direction", "source", "account", "bias",
-    "confirmation", "entry", "stopLoss", "closes", "lesson", "newIdea", "grade", "rr", "time"];
+    "confirmation", "entry", "stopLoss", "closes", "lesson", "newIdea", "grade", "rr", "time", "system"];
   var GRADES = ["A+", "A", "B", "C"];
   var STATUSES = ["Open", "Closed"];
 
@@ -1016,7 +1016,9 @@
       session: str(t.session),
       pair: str(t.pair),
       direction: t.direction === "Sell" ? "Sell" : "Buy",
-      source: RENAMED_SOURCES[str(t.source)] || str(t.source),
+      // system trades are Own Trades with a system tag (the first ones were sent as source "Systems")
+      source: str(t.source) === "Systems" ? "Own Trade" : (RENAMED_SOURCES[str(t.source)] || str(t.source)),
+      system: str(t.system) || (str(t.source) === "Systems" ? str(t.confirmation).split(" · ")[0] : ""),
       account: str(t.account),
       bias: Object.assign(extraFields(bias, ["daily", "h4", "h1", "m15"]), {
         daily: str(bias.daily),
@@ -3513,7 +3515,8 @@
     }).join("");
   }
   fillFilter(ffSession, SESSIONS);
-  fillFilter(ffSource, ALL_SOURCES);
+  fillFilter(ffSource, ALL_SOURCES.concat(["Systems"]));   // "Systems" = only trades with a system tag (they also count as Own Trade)
+  function srcMatch(t){ var v = ffSource.value; return !v || (v === "Systems" ? !!t.system : t.source === v); }
   fillFilter(ffDirection, DIRECTIONS);
   fillFilter(ffResult, RESULTS);
 
@@ -3534,7 +3537,7 @@
   function matchesFilters(row){
     var t = row.trade;
     if(ffSession.value && t.session !== ffSession.value) return false;
-    if(ffSource.value && t.source !== ffSource.value) return false;
+    if(!srcMatch(t)) return false;
     if(ffDirection.value && t.direction !== ffDirection.value) return false;
     if(ffResult.value && resultOf(row.calc, row.trade) !== ffResult.value) return false;
     if(ffFrom.value && t.date < ffFrom.value) return false;
@@ -3587,7 +3590,7 @@
         '<td class="col-date">' + escapeHtml(t.date) + (t.time ? ' <span class="muted">' + escapeHtml(t.time) + "</span>" : "") + "</td>" +
         "<td>" + escapeHtml(t.session) + "</td>" +
         '<td class="' + (t.direction === "Buy" ? "dir-buy" : "dir-sell") + '">' + escapeHtml(t.direction) + "</td>" +
-        "<td>" + escapeHtml(t.source) + (t.grade ? ' <span class="grade-tag">' + escapeHtml(t.grade) + "</span>" : "") +
+        "<td>" + escapeHtml(t.source) + (t.system ? ' <span class="grade-tag sys-tag" title="' + escapeHtml(t.system) + '">System</span>' : "") + (t.grade ? ' <span class="grade-tag">' + escapeHtml(t.grade) + "</span>" : "") +
           (t.rr ? ' <span class="grade-tag rr-tag">1:' + escapeHtml(String(t.rr)) + "</span>" : "") +
           (multiAccount() && !validActive() ? '<span class="acct-tag">' + escapeHtml(accountName(r.account)) + "</span>" : "") + "</td>" +
         "<td>" + biasChips(t.bias) + "</td>" +
@@ -3665,7 +3668,7 @@
     d.rows.forEach(function(r){
       var t = r.trade;
       if(ffSession.value && t.session !== ffSession.value) return;
-      if(ffSource.value && t.source !== ffSource.value) return;
+      if(!srcMatch(t)) return;
       if(ffDirection.value && t.direction !== ffDirection.value) return;
       if(ffFrom.value && t.date < ffFrom.value) return;
       if(ffTo.value && t.date > ffTo.value) return;
@@ -6694,52 +6697,64 @@
   //  - worst fill gets TP1, next worst TP2 ... best fill is the runner (TP5); each TP measured from that position's own entry
   //  - one SL for the whole group: 100 pips from the WORST fill (better fills risk a few cents less)
   //  - after TP1 the other 4 share one basket BE = their average entry (by lots); it doesn't move until the runner trails
+  // A position with no fill typed uses the trade's entry.
+  function syFill(e){
+    while(e.positions.length < 5) e.positions.push({ entry: null, entryAuto: false, lots: null, exit: null, how: "", auto: false });
+    e.positions.forEach(function(p){ if(p.lots === null) p.lots = 0.01; });
+  }
+  function syEntryOf(e, p){ return p.entry !== null ? p.entry : e.entry; }
   function syGroup(e){
     var dir = syDir(e); if(!dir || !e.positions || e.positions.length < 5) return null;
-    var s = dir === "Buy" ? 1 : -1, ps = e.positions;
-    for(var i = 0; i < 5; i++) if(ps[i].entry === null) return null;
+    var s = dir === "Buy" ? 1 : -1, en = e.positions.map(function(p){ return syEntryOf(e, p); });
+    for(var i = 0; i < 5; i++) if(en[i] === null) return null;
     // worst first: a buy filled higher is worse, a sell filled lower is worse
-    var order = [0, 1, 2, 3, 4].sort(function(a, b){ return s * (ps[b].entry - ps[a].entry) || a - b; });
+    var order = [0, 1, 2, 3, 4].sort(function(a, b){ return s * (en[b] - en[a]) || a - b; });
     var rank = []; order.forEach(function(idx, k){ rank[idx] = k; });
-    var worst = ps[order[0]].entry, sl = syPx(worst - s * 10), bl = 0, be = 0;
-    order.slice(1).forEach(function(idx){ var l = ps[idx].lots > 0 ? ps[idx].lots : 0.01; be += ps[idx].entry * l; bl += l; });
+    var sl = syPx(en[order[0]] - s * 10), bl = 0, be = 0;
+    order.slice(1).forEach(function(idx){ var l = e.positions[idx].lots > 0 ? e.positions[idx].lots : 0.01; be += en[idx] * l; bl += l; });
     be = syPx(be / bl);
-    return { dir: dir, s: s, rank: rank, sl: sl, be: be,
-             tp: ps.map(function(p, idx){ return syPx(p.entry + s * SY_TPS[rank[idx]] * 0.1); }) };
+    return { dir: dir, s: s, en: en, rank: rank, sl: sl, be: be, tp: en.map(function(v, idx){ return syPx(v + s * SY_TPS[rank[idx]] * 0.1); }) };
   }
-  // The plan exits for a result: what each of the 5 positions closed at. null = no plan (closed early / no result).
-  function syPlanExits(e){
+  var SY_RUN = { "TP4, runner out at +100": 100, "TP4, runner out at +150": 150, "TP4, runner out at +200": 200 };
+  // The planned price for how a position closed (used only as a hint / until the real close is typed).
+  function syPlanPrice(e, g, i, how){
+    if(!g || !how) return null;
+    if(/^TP/.test(how)) return g.tp[i];
+    if(how === "BE") return g.be;
+    if(how === "SL") return g.sl;
+    if(how === "Trail SL") return syPx(g.en[i] + g.s * (SY_RUN[e.result] || 100) * 0.1);
+    return null;
+  }
+  // How each position closed for a result (worst fill first): tapping a result sets these, never the prices.
+  function syPlanHows(e){
     var g = syGroup(e); if(!g) return null;
-    var tp = function(i){ return { exit: g.tp[i], how: "TP" + (g.rank[i] + 1) }; }, be = { exit: g.be, how: "BE" };
+    var tp = function(i){ return "TP" + (g.rank[i] + 1); };
     var n = { "TP1 then BE": 1, "TP2 then BE": 2, "TP3 then BE": 3 }[e.result];
-    if(e.result === "Straight SL") return [0, 1, 2, 3, 4].map(function(){ return { exit: g.sl, how: "SL" }; });
-    if(n) return [0, 1, 2, 3, 4].map(function(i){ return g.rank[i] < n ? tp(i) : be; });
-    var run = { "TP4, runner out at +100": 100, "TP4, runner out at +150": 150, "TP4, runner out at +200": 200 }[e.result];
-    if(run) return [0, 1, 2, 3, 4].map(function(i){ return g.rank[i] < 4 ? tp(i) : { exit: syPx(e.positions[i].entry + g.s * run * 0.1), how: "Trail SL" }; });
+    if(e.result === "Straight SL") return [0, 1, 2, 3, 4].map(function(){ return "SL"; });
+    if(n) return [0, 1, 2, 3, 4].map(function(i){ return g.rank[i] < n ? tp(i) : "BE"; });
+    if(SY_RUN[e.result]) return [0, 1, 2, 3, 4].map(function(i){ return g.rank[i] < 4 ? tp(i) : "Trail SL"; });
     if(e.result === "TP5 (+500)") return [0, 1, 2, 3, 4].map(tp);
     return null;
   }
-  // Entries not typed yet follow the trade's entry; exits the person hasn't typed over follow the plan; lots default to 0.01.
-  function syPrefill(e){
-    while(e.positions.length < 5) e.positions.push({ entry: null, entryAuto: true, lots: null, exit: null, how: "", auto: true });
-    e.positions.forEach(function(p){
-      if(p.lots === null) p.lots = 0.01;
-      if((p.entryAuto || p.entry === null) && e.entry !== null){ p.entry = e.entry; p.entryAuto = true; }
-    });
-    var plan = syPlanExits(e);
-    e.positions.forEach(function(p, i){ if(plan && (p.auto || p.exit === null)){ p.exit = plan[i].exit; p.how = plan[i].how; p.auto = true; } });
+  // Exit used for a position: the typed close, else the planned price of how it closed (flagged as plan).
+  function syExitOf(e, g, i){
+    var p = e.positions[i];
+    if(p.exit !== null) return { px: p.exit, plan: false };
+    var px = syPlanPrice(e, g, i, p.how);
+    return px === null ? null : { px: px, plan: true };
   }
   // Real result of a live trade from its 5 positions: $ and R before commission.
   // R = $ result / $ at risk to the group SL (1 lot = $10 a pip).
   function syActual(e){
-    var g = syGroup(e), ps = e.positions || [];
-    if(!g) return null;
-    var usd = 0, lots = 0, risk = 0;
+    var g = syGroup(e); if(!g) return null;
+    var usd = 0, lots = 0, risk = 0, plan = 0;
     for(var i = 0; i < 5; i++){
-      var p = ps[i]; if(p.exit === null || !(p.lots > 0)) return null;
-      usd += (p.exit - p.entry) * g.s * p.lots * 100; risk += Math.abs(p.entry - g.sl) * p.lots * 100; lots += p.lots;
+      var p = e.positions[i], x = syExitOf(e, g, i);
+      if(!x || !(p.lots > 0)) return null;
+      if(x.plan) plan++;
+      usd += (x.px - g.en[i]) * g.s * p.lots * 100; risk += Math.abs(g.en[i] - g.sl) * p.lots * 100; lots += p.lots;
     }
-    return { usd: Math.round(usd * 100) / 100, r: risk > 0 ? usd / risk : 0, lots: Math.round(lots * 100) / 100, risk: Math.round(risk * 100) / 100 };
+    return { usd: Math.round(usd * 100) / 100, r: risk > 0 ? usd / risk : 0, lots: Math.round(lots * 100) / 100, risk: Math.round(risk * 100) / 100, plan: plan };
   }
   function normalizeSysDay(d){
     d = d && typeof d === "object" ? d : {};
@@ -6872,44 +6887,58 @@
     }
     function actualText(e){
       var a = syActual(e);
-      return a ? "Actual: " + (a.usd >= 0 ? "+$" : "−$") + Math.abs(a.usd).toFixed(2) + " · " + fmtR(a.r) + " on " + a.lots.toFixed(2) + " lots, $" + a.risk.toFixed(2) + " at risk (before commission)" : "Fill in all 5 entries and exits to see the real result.";
+      if(!a) return "Tap how each position closed (and type the closes) to see the real result.";
+      return "Result: " + (a.usd >= 0 ? "+$" : "−$") + Math.abs(a.usd).toFixed(2) + " · " + fmtR(a.r) + " on " + a.lots.toFixed(2) + " lots, $" + a.risk.toFixed(2) + " at risk (before commission)" +
+        (a.plan ? " — " + a.plan + " exit" + (a.plan === 1 ? "" : "s") + " still at the plan price, type the real close" + (a.plan === 1 ? "" : "s") : "");
     }
     function groupText(e){
       var g = syGroup(e);
-      return g ? "Group SL " + g.sl.toFixed(2) + " (100 pips from the worst fill) · basket BE after TP1 " + g.be.toFixed(2) + " (average of the other 4)" : "Type the entry to see the group SL and basket BE.";
+      return g ? "Group SL " + g.sl.toFixed(2) + " (100 pips from the worst fill) · basket BE after TP1 " + g.be.toFixed(2) : "Type the entry to see the group SL and basket BE.";
+    }
+    function legPips(e, g, i){
+      var x = g ? syExitOf(e, g, i) : null; if(!x) return "";
+      var v = Math.round((x.px - g.en[i]) * g.s * 10 * 10) / 10;
+      return (v > 0 ? "+" : "") + v + " pips" + (x.plan ? " (plan)" : "");
+    }
+    function legRow(e, g, i){
+      var p = e.positions[i], tpName = g ? "TP" + (g.rank[i] + 1) : "TP";
+      var hint = syPlanPrice(e, g, i, p.how);
+      var chip = function(v, label, cls){ var on = p.how === v;
+        return '<button type="button" class="bt-chip' + (cls || "") + (on ? " on" : "") + '" aria-pressed="' + on + '" data-act="phow" data-pi="' + i + '" data-v="' + v + '">' + label + "</button>"; };
+      return '<div class="et-leg sy-leg">' +
+        '<label>#' + (i + 1) + ' <input type="text" inputmode="decimal" data-pk="entry" data-pi="' + i + '" value="' + (p.entry === null ? "" : p.entry.toFixed(2)) + '" placeholder="' + (e.entry === null ? "entry" : e.entry.toFixed(2)) + '"></label>' +
+        '<label>Lots <input type="text" inputmode="decimal" class="sy-lots" data-pk="lots" data-pi="' + i + '" value="' + (p.lots === null ? "" : p.lots) + '"></label>' +
+        '<span class="sy-gets" data-gets="' + i + '">' + (g ? "Gets <b>" + tpName + "</b> " + g.tp[i].toFixed(2) : "") + "</span>" +
+        '<div class="bt-chips">' + chip(tpName, tpName, " ot-tp") + chip("BE", "BE", " ot-be") + chip("SL", "SL", " ot-sl") + chip("Trail SL", "Trail SL", "") + chip("Force Close", "Closed by hand", "") + "</div>" +
+        '<label class="et-legx">Exit <input type="text" inputmode="decimal" data-pk="exit" data-pi="' + i + '" value="' + (p.exit === null ? "" : p.exit.toFixed(2)) + '" placeholder="' + (hint === null ? "price" : hint.toFixed(2)) + '"></label>' +
+        '<span class="et-legp" data-lp="' + i + '">' + legPips(e, g, i) + "</span></div>";
     }
     function positionsHtml(e){
-      syPrefill(e);
+      syFill(e);
       var g = syGroup(e);
       var linked = (e.logIds || []).filter(function(id){ return trades.some(function(t){ return t.id === id; }); }).length;
       return '<div class="sy-pos field-gap"><label>Your 5 positions (prices from MT5)</label>' +
-        '<div class="hint">Type each fill. The worst fill gets TP1, the next TP2, the best is the runner. Exits fill in from the result; type over them with your real closes.</div>' +
+        '<div class="hint">Type each fill (empty = the trade entry). The worst fill gets TP1, the next TP2, the best is the runner. Tap how each closed and type the real close — the grey price is the plan.</div>' +
         '<div class="sy-group" id="sy-group">' + escapeHtml(groupText(e)) + "</div>" +
-        '<div class="table-wrap"><table class="mini-table sy-pos-table"><thead><tr><th class="sy-n">#</th><th>Entry</th><th>Lots</th><th>Gets</th><th>Exit price</th><th>Closed by</th></tr></thead><tbody>' +
-        e.positions.map(function(p, i){
-          return "<tr><td class=\"sy-n\">" + (i + 1) + "</td>" +
-            '<td><input type="text" inputmode="decimal" data-pk="entry" data-pi="' + i + '" value="' + (p.entry === null ? "" : p.entry.toFixed(2)) + '" placeholder="fill"></td>' +
-            '<td><input type="text" inputmode="decimal" data-pk="lots" data-pi="' + i + '" value="' + (p.lots === null ? "" : p.lots) + '"></td>' +
-            '<td class="sy-gets" data-gets="' + i + '">' + (g ? "<b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "—") + "</td>" +
-            '<td><input type="text" inputmode="decimal" data-pk="exit" data-pi="' + i + '" value="' + (p.exit === null ? "" : p.exit.toFixed(2)) + '" placeholder="price"></td>' +
-            '<td><select data-pk="how" data-pi="' + i + '"><option value=""></option>' + SY_HOW.map(function(h){ return "<option" + (p.how === h ? " selected" : "") + ">" + h + "</option>"; }).join("") + "</select></td></tr>";
-        }).join("") + "</tbody></table></div>" +
+        '<div class="et-legs">' + [0, 1, 2, 3, 4].map(function(i){ return legRow(e, g, i); }).join("") + "</div>" +
+        '<div class="form-actions"><button type="button" class="ghost small" data-act="fill5">Same entry for all 5</button></div>' +
         '<div class="sy-actual" id="sy-actual">' + escapeHtml(actualText(e)) + "</div>" +
         '<div class="sy-send"><label>Account <select data-k="account">' + accOptions(e.account || defaultAccount()) + "</select></label>" +
-        '<button type="button" class="primary small" data-act="tsend">' + (linked ? "Save & update Trade Log" : "Save & send to Trade Log") + "</button>" +
-        (linked ? '<span class="hint">Linked to ' + linked + " positions in the Trade Log (source Systems).</span>" : '<span class="hint">One tap: saves this trade and adds the 5 positions to the Trade Log as one idea.</span>') +
+        '<button type="button" class="primary small" data-act="tsend">' + (linked ? "Save & update Trade Log" : "Save & copy to Trade Log") + "</button>" +
+        '<span class="hint">' + (linked ? "Linked to " + linked + " positions in the Trade Log." : "Adds the 5 positions to the Trade Log as one idea: Own Trade, tagged System, session filled in.") + "</span>" +
         "</div></div>";
     }
-    // Refresh the worked-out cells without re-rendering the inputs (keeps the cursor while typing).
+    // Refresh the worked-out bits without re-rendering the inputs (keeps the cursor while typing).
     function refreshPos(){
       if(!tdraft || !tdraft.positions || !tdraft.positions.length) return;
-      syPrefill(tdraft); var g = syGroup(tdraft);
+      syFill(tdraft); var g = syGroup(tdraft);
       tdraft.positions.forEach(function(p, i){
         var q = function(sel){ return view.querySelector("#sy-ed " + sel); };
-        var gc = q('[data-gets="' + i + '"]'); if(gc) gc.innerHTML = g ? "<b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "—";
-        var en = q('input[data-pk="entry"][data-pi="' + i + '"]'); if(en && p.entryAuto && document.activeElement !== en) en.value = p.entry === null ? "" : p.entry.toFixed(2);
-        var ex = q('input[data-pk="exit"][data-pi="' + i + '"]'); if(ex && p.auto && document.activeElement !== ex) ex.value = p.exit === null ? "" : p.exit.toFixed(2);
-        var hs = q('select[data-pk="how"][data-pi="' + i + '"]'); if(hs && p.auto) hs.value = p.how;
+        var gc = q('[data-gets="' + i + '"]'); if(gc) gc.innerHTML = g ? "Gets <b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "";
+        var en = q('input[data-pk="entry"][data-pi="' + i + '"]'); if(en) en.placeholder = tdraft.entry === null ? "entry" : tdraft.entry.toFixed(2);
+        var ex = q('input[data-pk="exit"][data-pi="' + i + '"]'); if(ex){ var h = syPlanPrice(tdraft, g, i, p.how); ex.placeholder = h === null ? "price" : h.toFixed(2); }
+        var tpb = q('[data-act="phow"][data-pi="' + i + '"].ot-tp'); if(tpb && g){ var nm = "TP" + (g.rank[i] + 1); if(/^TP/.test(p.how) && p.how !== nm) p.how = nm; tpb.dataset.v = nm; tpb.textContent = nm; }
+        var lp = q('[data-lp="' + i + '"]'); if(lp) lp.textContent = legPips(tdraft, g, i);
       });
       var gr = $("sy-group"); if(gr) gr.textContent = groupText(tdraft);
       var ac = $("sy-actual"); if(ac) ac.textContent = actualText(tdraft);
@@ -6998,7 +7027,7 @@
     // One Systems trade -> 5 Trade Log trades (one per position) under source "Systems", grouped as one idea.
     // Sending again updates the same 5 (by id), so nothing is doubled.
     function sendToTradeLog(e){
-      syPrefill(e);
+      syFill(e);
       var dir = syDir(e), s = dir === "Buy" ? 1 : -1, now = Date.now(), g = syGroup(e);
       var pair = (settings.pairs || []).map(function(p){ return p.pair; }).filter(function(p){ return /XAU/i.test(p); })[0] || "XAUUSD";
       var time = "";
@@ -7006,13 +7035,14 @@
       var ids = [];
       e.positions.forEach(function(p, i){
         var id = e.logIds[i], old = id ? trades.filter(function(t){ return t.id === id; })[0] : null;
-        var closed = p.exit !== null && p.lots > 0;
+        var x = g ? syExitOf(e, g, i) : null, closed = !!x && p.how !== "" && p.lots > 0, pe = syEntryOf(e, p);
         var rec = normalizeTrade(Object.assign({}, old || {}, {
           id: old ? old.id : makeId(), createdAt: old ? old.createdAt : now + i, updatedAt: now,
-          date: e.date, time: time, pair: pair, direction: dir, source: "Systems", account: e.account,
-          entry: p.entry, stopLoss: g ? g.sl : syPx(p.entry - s * 10),
+          date: e.date, time: time, session: sessionForEntry(e.date, time) || (old ? old.session : ""), pair: pair, direction: dir,
+          source: "Own Trade", system: e.system, account: e.account,
+          entry: pe, stopLoss: g ? g.sl : syPx(pe - s * 10),
           confirmation: e.system + " · " + (g ? "TP" + (g.rank[i] + 1) + " " + g.tp[i].toFixed(2) : "part " + (i + 1)) + " · group SL " + (g ? g.sl.toFixed(2) : "") + (g && g.rank[i] > 0 ? " · basket BE " + g.be.toFixed(2) : ""),
-          closes: closed ? [{ type: p.how || "Force Close", price: p.exit, lots: p.lots }] : [],
+          closes: closed ? [{ type: p.how, price: x.px, lots: p.lots }] : [],
           status: closed ? "Closed" : "Open", newIdea: i === 0,
           lesson: old ? old.lesson : (i === 0 ? e.notes : "")
         }));
@@ -7050,7 +7080,12 @@
         var hit = log().filter(function(x){ return x.id === d.edit; })[0]; if(!hit) return;
         ed = { sys: d.sys, id: hit.id }; armed = ""; tdraft = normalizeSysEntry(JSON.parse(JSON.stringify(hit))); renderRows(); return;
       }
-      if(d.res){ tdraft.result = tdraft.result === d.res ? "" : d.res; armed = ""; if(recOrNew().mode === "Live") syPrefill(tdraft); renderRows(); return; }
+      if(d.act === "phow" && tdraft){ var ph = tdraft.positions[+d.pi]; if(ph){ ph.how = ph.how === d.v ? "" : d.v; } renderRows(); return; }
+      if(d.act === "fill5" && tdraft){
+        syFill(tdraft); var first = tdraft.positions.filter(function(p){ return p.entry !== null; })[0];
+        var v5 = first ? first.entry : tdraft.entry; tdraft.positions.forEach(function(p){ p.entry = v5; }); renderRows(); return;
+      }
+      if(d.res){ tdraft.result = tdraft.result === d.res ? "" : d.res; armed = ""; if(recOrNew().mode === "Live"){ syFill(tdraft); var hw = syPlanHows(tdraft); if(hw) tdraft.positions.forEach(function(p, i){ p.how = hw[i]; }); } renderRows(); return; }
       if(d.act === "tcancel"){ ed = null; tdraft = null; armed = ""; renderRows(); return; }
       if(d.act === "tsave" || d.act === "tsend"){
         var rcd = recOrNew(), sy = sysByKey(ed.sys);
@@ -7082,8 +7117,8 @@
         var pi = +tg.dataset.pi, pos = tdraft.positions[pi]; if(!pos) return;
         var v = num(tg.value.replace(",", "."));
         if(tg.dataset.pk === "lots") pos.lots = v;
-        else if(tg.dataset.pk === "entry"){ pos.entry = v; pos.entryAuto = v === null; }
-        else if(tg.dataset.pk === "exit"){ pos.exit = v; pos.auto = v === null; }
+        else if(tg.dataset.pk === "entry") pos.entry = v;
+        else if(tg.dataset.pk === "exit") pos.exit = v;
         else { pos.how = tg.value; pos.auto = false; }
         refreshPos();
         return;
