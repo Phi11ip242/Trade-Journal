@@ -6724,7 +6724,8 @@
   // The planned price for how a position closed (used only as a hint / until the real close is typed).
   function syPlanPrice(e, g, i, how){
     if(!g || !how) return null;
-    if(/^TP/.test(how)) return g.tp[i];
+    var tk = /^TP([1-5])$/.exec(how);
+    if(tk) return syPx(g.en[i] + g.s * SY_TPS[+tk[1] - 1] * 0.1);   // any TP the person picks, from this position's own entry
     if(how === "BE") return g.be;
     if(how === "SL") return g.sl;
     if(how === "Trail SL") return syPx(g.en[i] + g.s * (SY_RUN[e.result] || 100) * 0.1);
@@ -6962,8 +6963,8 @@
       return '<div class="et-leg sy-leg">' +
         '<label>#' + (i + 1) + ' <input type="text" inputmode="decimal" data-pk="entry" data-pi="' + i + '" value="' + (p.entry === null ? "" : p.entry.toFixed(2)) + '" placeholder="' + (e.entry === null ? "entry" : e.entry.toFixed(2)) + '"></label>' +
         '<label>Lots <input type="text" inputmode="decimal" class="sy-lots" data-pk="lots" data-pi="' + i + '" value="' + (p.lots === null ? "" : p.lots) + '"></label>' +
-        '<span class="sy-gets" data-gets="' + i + '">' + (g ? "Gets <b>" + tpName + "</b> " + g.tp[i].toFixed(2) : "") + "</span>" +
-        '<div class="bt-chips">' + chip(tpName, tpName, " ot-tp") + chip("BE", "BE", " ot-be") + chip("SL", "SL", " ot-sl") + chip("Trail SL", "Trail SL", "") + chip("Force Close", "Closed by hand", "") + "</div>" +
+        '<span class="sy-gets" data-gets="' + i + '">' + (g ? "Plan <b>" + tpName + "</b> " + g.tp[i].toFixed(2) : "") + "</span>" +
+        '<div class="bt-chips">' + [1, 2, 3, 4, 5].map(function(k){ var nm = "TP" + k; return chip(nm, nm, " ot-tp" + (nm === tpName && p.how !== nm ? " sy-sugg" : "")); }).join("") + chip("BE", "BE", " ot-be") + chip("SL", "SL", " ot-sl") + chip("Trail SL", "Trail SL", "") + chip("Force Close", "Closed by hand", "") + "</div>" +
         '<label class="et-legx">Exit <input type="text" inputmode="decimal" data-pk="exit" data-pi="' + i + '" value="' + (p.exit === null ? "" : p.exit.toFixed(2)) + '" placeholder="' + (hint === null ? "price" : hint.toFixed(2)) + '"></label>' +
         '<span class="et-legp" data-lp="' + i + '">' + legPips(e, g, i) + "</span></div>";
     }
@@ -6972,7 +6973,7 @@
       var g = syGroup(e);
       var linked = (e.logIds || []).filter(function(id){ return trades.some(function(t){ return t.id === id; }); }).length;
       return '<div class="sy-pos field-gap"><label>Your 5 positions (prices from MT5)</label>' +
-        '<div class="hint">Type each fill (empty = the trade entry). The worst fill gets TP1, the next TP2, the best is the runner. Tap how each closed and type the real close — the grey price is the plan.</div>' +
+        '<div class="hint">Type each fill (empty = the trade entry). "Plan" is the TP each fill gets by order (worst fill TP1 … best fill the runner). Tap the TP it really closed at — any of TP1–TP5 — and type the real close; the grey price is the planned level.</div>' +
         '<div class="sy-group" id="sy-group">' + escapeHtml(groupText(e)) + "</div>" +
         '<div class="et-legs">' + [0, 1, 2, 3, 4].map(function(i){ return legRow(e, g, i); }).join("") + "</div>" +
         '<div class="form-actions"><button type="button" class="ghost small" data-act="fill5">Same entry for all 5</button></div>' +
@@ -6988,10 +6989,10 @@
       syFill(tdraft); var g = syGroup(tdraft);
       tdraft.positions.forEach(function(p, i){
         var q = function(sel){ return view.querySelector("#sy-ed " + sel); };
-        var gc = q('[data-gets="' + i + '"]'); if(gc) gc.innerHTML = g ? "Gets <b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "";
+        var gc = q('[data-gets="' + i + '"]'); if(gc) gc.innerHTML = g ? "Plan <b>TP" + (g.rank[i] + 1) + "</b> " + g.tp[i].toFixed(2) : "";
         var en = q('input[data-pk="entry"][data-pi="' + i + '"]'); if(en) en.placeholder = tdraft.entry === null ? "entry" : tdraft.entry.toFixed(2);
         var ex = q('input[data-pk="exit"][data-pi="' + i + '"]'); if(ex){ var h = syPlanPrice(tdraft, g, i, p.how); ex.placeholder = h === null ? "price" : h.toFixed(2); }
-        var tpb = q('[data-act="phow"][data-pi="' + i + '"].ot-tp'); if(tpb && g){ var nm = "TP" + (g.rank[i] + 1); if(/^TP/.test(p.how) && p.how !== nm) p.how = nm; tpb.dataset.v = nm; tpb.textContent = nm; }
+        if(g) [1, 2, 3, 4, 5].forEach(function(k){ var b = q('[data-act="phow"][data-pi="' + i + '"][data-v="TP' + k + '"]'); if(b) b.classList.toggle("sy-sugg", g.rank[i] + 1 === k && p.how !== "TP" + k); });
         var lp = q('[data-lp="' + i + '"]'); if(lp) lp.textContent = legPips(tdraft, g, i);
       });
       var gr = $("sy-group"); if(gr) gr.textContent = groupText(tdraft);
