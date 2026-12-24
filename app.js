@@ -933,6 +933,9 @@
       accounts[0].startingDeposit = d.startingDeposit;
       accounts[0].adjustment = d.depositsWithdrawals;
     }
+    // One-time (22 Dec 2026): MTrading charges $4 a lot round trip (checked against MT5); it was left at 0.
+    if(s.fixMtComm !== true) accounts.forEach(function(a){ if(/mtrading/i.test(a.name) && !a.commission) a.commission = 4; });
+    d.fixMtComm = true;
     d.accounts = accounts;
     var accIds = accounts.map(function(a){ return a.id; });
     d.cashFlows.forEach(function(f){ if(accIds.indexOf(f.account) === -1) f.account = accIds[0]; });
@@ -4367,11 +4370,11 @@
           "? It can't be undone — Export JSON first if you might want it back." +
           '<div class="a-confirm-acts"><button type="button" class="danger a-confirm-yes">Delete ' + escapeHtml(a.name) + '</button>' +
           '<button type="button" class="ghost a-confirm-no">Cancel</button></div></div>' : "";
-      return '<div class="pair-row" data-id="' + escapeHtml(a.id) + '">' +
+      return '<div class="pair-row acct-row" data-id="' + escapeHtml(a.id) + '">' +
         '<div class="field"><label>Account</label><input type="text" class="a-name" value="' + escapeHtml(a.name) + '" aria-label="Account name"></div>' +
         '<div class="field"><label>Starting deposit ($)</label><input type="number" step="any" inputmode="decimal" class="a-dep" value="' + a.startingDeposit + '"></div>' +
         '<div class="field"><label>Adjustment ($)</label><input type="number" step="any" inputmode="decimal" class="a-adj" value="' + a.adjustment + '"></div>' +
-        '<div class="field"><label>Commission ($ per lot, round trip)</label><input type="number" step="any" inputmode="decimal" class="a-com" value="' + (a.commission || 0) + '"></div>' +
+        '<div class="field"><label title="Broker commission for 1 lot, open and close together (MTrading: 4)">Commission ($/lot)</label><input type="number" step="any" inputmode="decimal" class="a-com" value="' + (a.commission || 0) + '"></div>' +
         '<button type="button" class="p-remove a-remove" aria-label="Remove ' + escapeHtml(a.name) + '"' +
           (only ? ' disabled title="At least one account is needed"' : used ? ' title="Delete this account and everything on it"' : ' title="Remove this account"') + ">&times;</button>" +
         confirmBox +
@@ -7646,8 +7649,15 @@
       });
       cloudTrades = {};
       trades.forEach(function(t){ cloudTrades[t.id] = JSON.stringify(t); });
+      var hadComFix = !!(res[1].data && res[1].data.data && res[1].data.data.fixMtComm);
       settings = normalizeSettings(res[1].data ? res[1].data.data : null);
       loaded = true;
+      // One-time (22 Dec 2026): trades saved without an account (older Johnson Journal history) are stamped with
+      // the account they've always counted on (the first one, AvaTrade), so they can never move to another account.
+      var firstAcc = settings.accounts[0] ? settings.accounts[0].id : "", ids = settings.accounts.map(function(a){ return a.id; }), stamped = 0;
+      if(firstAcc) trades.forEach(function(t){ if(ids.indexOf(t.account) === -1){ t.account = firstAcc; stamped++; } });
+      if(stamped) saveTrades();
+      if(!hadComFix) saveSettings();
       expandedIds.clear();
       resetForm();
       showView("list");
