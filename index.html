@@ -50,7 +50,7 @@
   <nav class="tabs">
     <button id="tab-new" type="button" data-view="new">+ Log Trade</button>
     <button id="tab-list" type="button" data-view="list" class="active">Trade Log</button>
-    <button id="tab-systems" type="button" data-view="systems">Systems</button>
+    <button id="tab-systems" type="button" data-view="systems">Gold ORB System</button>
     <button id="tab-backtest" type="button" data-view="backtest">Backtest</button>
     <button id="tab-orb" type="button" data-view="orb">ORB Tester</button>
     <button id="tab-ema" type="button" data-view="ema">EMA Tester</button>
@@ -445,21 +445,20 @@
   <!-- ============ MILESTONES VIEW ============ -->
   <section id="view-milestones" class="view hidden">
     <div class="panel">
-      <h2 class="panel-title">Account balance</h2>
-      <div class="ms-progress" id="ms-progress"></div>
-      <div class="ms-grid field-gap" id="ms-balance"></div>
+      <div class="rv-rules-head"><h2 class="panel-title">Systems &amp; strategies</h2><div class="bt-chips" id="ms-sys-scope"></div></div>
+      <div class="hint">From each system's log, in R. Streaks are wins or losses in a row (a TP1-then-break-even trade is a small win). Rules followed = trades you marked as by the rules.</div>
+      <div id="ms-systems" class="field-gap"></div>
     </div>
     <div class="panel">
-      <h2 class="panel-title">Best day</h2>
-      <div class="ms-grid" id="ms-day"></div>
+      <h2 class="panel-title">Milestones by system</h2>
+      <div class="hint">They unlock by themselves as the system trades: trade counts and R, no money targets or deadlines.</div>
+      <div class="ms-grid field-gap" id="ms-sys-ms"></div>
+      <div class="hint field-gap" id="ms-riskplan"></div>
     </div>
     <div class="panel">
-      <h2 class="panel-title">Best week</h2>
-      <div class="ms-grid" id="ms-week"></div>
-    </div>
-    <div class="panel">
-      <h2 class="panel-title">Best month</h2>
-      <div class="ms-grid" id="ms-month"></div>
+      <h2 class="panel-title">Systems vs own trades vs signals</h2>
+      <div class="hint">From the Trade Log, in $, by idea (the 5 positions of one trade are one idea), for the account picked at the top.</div>
+      <div id="ms-groups" class="field-gap"></div>
     </div>
     <div class="panel">
       <div class="ms-records-head">
@@ -959,25 +958,27 @@
 
   <section id="view-systems" class="view hidden">
     <div class="panel">
-      <h2 class="form-title">Our 4 systems (gold)</h2>
-      <div class="hint">Coded and tested on OANDA 1M data: learned on 2020–2022, checked once on 2023–2026. Times are SAST and move one hour later when the US is on winter time (first Sunday in November to the second Sunday in March). One trade at risk at a time across all four systems. Max 2 trades per box.</div>
+      <h2 class="form-title">Gold ORB System <span class="hint">· 4 strategies, 1 system</span></h2>
+      <div class="hint">Midday Fade, Gold 30, Late Fade and Evening Fade: four boxes at set New York times, read and managed the same way, run together by the bot as one system. Coded and tested on OANDA 1M data: learned on 2020–2022, checked once on 2023–2026. Times are SAST and move one hour later when the US is on winter time (first Sunday in November to the second Sunday in March). One trade at risk at a time across all four. Max 2 trades per box.</div>
       <div id="sy-cards" class="sy-cards field-gap"></div>
-      <details class="field-gap">
-        <summary>Shared rules (all four systems)</summary>
+      <details class="field-gap" open>
+        <summary>Rules &amp; management (all four strategies)</summary>
         <ol class="sy-rules">
           <li><b>Bias at each box's start time:</b> read the EMAs on 4H, 1H, 30M and 15M exactly as they show on screen at that moment, open candles included. EMAs 25 / 50 / 100 / 200 in perfect order on all four, current price beyond the 25.</li>
           <li><b>Trigger:</b> a 5M candle closes outside the box (even by 0.01). Enter at its close. Gold 30 trades breaks in the bias direction; the three Fades (Midday, Late, Evening) trade breaks against the bias, entering with the bias.</li>
           <li><b>Re-entry:</b> after any close outside the box, the next trigger needs a 5M close back inside the box (then the next close outside is the entry), or a 5M candle that wicks into the box and closes outside again (that candle is the entry).</li>
-          <li><b>SL 100 pips.</b> Five equal parts: TP +50 / +100 / +150 / +200 / +500.</li>
-          <li><b>BE at TP1.</b> At TP4 the runner's SL goes to +100; to +150 once price reaches +300; to +200 once it reaches +400.</li>
+          <li><b>Five equal parts, one SL:</b> 100 pips from the <b>worst fill</b> (better fills risk a little less, so a full stop is never more than 1R before slippage). TPs +50 / +100 / +150 / +200 / +500: the worst fill takes TP1, the best fill is the runner (TP5).</li>
+          <li><b>Break-even at TP1:</b> the other four parts' SL goes to their basket average entry and stays there. At TP4 the runner's SL goes to +100; to +150 once price reaches +300; to +200 once it reaches +400.</li>
+          <li><b>Missed a stop move</b> (bot offline, or you weren't there) and price is already back past where the SL should be: close at market. No waiting for it to come back.</li>
           <li><b>Hold</b> past the window until SL or TP5. Each box stops giving triggers at the end of its window.</li>
-          <li><b>2 SLs back to back = done for the day</b> on all four systems (BE trades don't count as SLs).</li>
+          <li><b>2 SLs back to back = done for the day</b> on all four strategies (a TP1-then-BE trade breaks the run).</li>
+          <li><b>Size:</b> 0.01 × 5 until the account reaches $2,500, then 2% a trade, then 1% from $10,000.</li>
         </ol>
       </details>
     </div>
 
     <div class="panel" id="sy-health-panel">
-      <div class="rv-rules-head"><h2 class="form-title">Health check</h2></div>
+      <div class="rv-rules-head"><h2 class="form-title">Health check <span class="hint">· the 4 strategies together, then each one</span></h2></div>
       <div class="hint">Is gold still the market the systems were proven on (2020–26)? Each line compares your recent trades with the good years and with 2013–19, when the same rules made nothing. Check it once a month.</div>
       <div id="sy-health" class="field-gap"></div>
     </div>
@@ -1075,6 +1076,11 @@
         </div>
       </div>
       <div class="stats-grid" id="weekly-stats-grid"></div>
+    </div>
+
+    <div class="panel" id="wk-sys-panel">
+      <h2 class="panel-title">Systems this week</h2>
+      <div id="wk-systems"></div>
     </div>
 
     <div class="panel empty-state" id="weekly-empty" hidden>No trades this week</div>
