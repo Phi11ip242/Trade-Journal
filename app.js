@@ -970,6 +970,7 @@
     d.emaLog = normalizeEmaLog(s.emaLog);
     d.sysLog = normalizeSysLog(s.sysLog);
     d.sysDays = normalizeSysDays(s.sysDays);
+    d.btFill = Number(s.btFill) || 0;          // one-time backtest fills already merged (bt-fill-N.json)
     var sh = (s.sysHealth && typeof s.sysHealth === "object") ? s.sysHealth : {};
     d.sysHealth = { scope: sh.scope === "all" ? "all" : "real",
       checked: (Array.isArray(sh.checked) ? sh.checked : []).filter(function(c){ return c && /^\d{4}-\d{2}-\d{2}$/.test(c.date || ""); }).slice(-60)
@@ -7857,6 +7858,23 @@
       if(firstAcc) trades.forEach(function(t){ if(ids.indexOf(t.account) === -1){ t.account = firstAcc; stamped++; } });
       if(stamped) saveTrades();
       if(!hadComFix) saveSettings();
+      // One-time (24 Dec 2026): Gold ORB System backtest days 12 Aug – 11 Dec 2026 from the coded backtest (OANDA 1M data).
+      // Only days not logged yet are added, so anything typed by hand stays as it is.
+      if(settings.btFill < 1){
+        fetch("bt-fill-1.json", { cache: "no-store" }).then(function(r){ return r.ok ? r.json() : null; }).then(function(data){
+          if(!data || settings.btFill >= 1) return;
+          var have = {}; (settings.sysDays || []).forEach(function(x){ have[x.date] = 1; });
+          var add = (data.days || []).filter(function(x){ return !have[x.date]; }), addSet = {}, now = Date.now();
+          add.forEach(function(x){ addSet[x.date] = 1; });
+          settings.sysDays = (settings.sysDays || []).concat(add.map(function(x){
+            return normalizeSysDay({ date: x.date, mode: "Backtest", checks: x.checks, notes: "Filled from the coded backtest (OANDA 1-minute data)", updatedAt: now }); }));
+          settings.sysLog = (settings.sysLog || []).concat((data.log || []).filter(function(e){ return addSet[e.date]; }).map(function(e, k){
+            return normalizeSysEntry(Object.assign({}, e, { mode: "Backtest", aligned: true, rulesOk: true, notes: "From the coded backtest", createdAt: now + k })); }));
+          settings.btFill = 1;
+          saveSettings();
+          var cur = document.querySelector("nav.tabs button.active"); if(cur && renderers[cur.dataset.view]) renderers[cur.dataset.view]();
+        }).catch(function(err){ console.warn("Backtest fill not loaded (will try again next time)", err); });
+      }
       expandedIds.clear();
       resetForm();
       showView("list");
