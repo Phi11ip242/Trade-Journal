@@ -299,7 +299,9 @@
 
   // Tabs that can be hidden while focusing on one thing (Settings → Tabs).
   // Hidden on 14 Dec 2026 to focus on the SMC backtest; nothing is deleted.
-  var HIDEABLE_TABS = [["systems", "Systems"], ["orb", "ORB Tester"], ["ema", "EMA Tester"], ["backtest", "Backtest (SMC)"], ["review", "Day Review"]];
+  var HIDEABLE_TABS = [["systems", "Gold ORB System"], ["ema", "EMA Tester"]];
+  // Taken out of the journal (24 Dec 2026). Their data stays in settings and in the JSON export.
+  var REMOVED_TABS = ["backtest", "orb", "review"];
   // 16 Dec 2026: focus switched to ORB + EMA, so the SMC Backtest and Day Review are hidden.
   var HIDE_TABS_DEFAULT = ["backtest", "review"];
   var TABS_V = 2;
@@ -2085,11 +2087,11 @@
 
   function applyHiddenTabs(){
     var hid = settings.hiddenTabs || [];
-    tabButtons.forEach(function(btn){ btn.hidden = hid.indexOf(btn.dataset.view) !== -1; });
+    tabButtons.forEach(function(btn){ btn.hidden = hid.indexOf(btn.dataset.view) !== -1 || REMOVED_TABS.indexOf(btn.dataset.view) !== -1; });
   }
   function showView(name){
     applyHiddenTabs();
-    if((settings.hiddenTabs || []).indexOf(name) !== -1) name = "list";
+    if((settings.hiddenTabs || []).indexOf(name) !== -1 || REMOVED_TABS.indexOf(name) !== -1) name = "list";
     renderAcctSwitch();
     tabButtons.forEach(function(btn){
       var active = btn.dataset.view === name;
@@ -4760,28 +4762,7 @@
     var d = deriveView();
     var m = milestoneStats(d, msSource);
 
-    // Balance progress: from the last unlocked level (or the starting
-    // deposit) to the next locked one.
-    var levels = m.tracks.balance;
-    var next = levels.filter(function(x){ return !x.unlocked; })[0];
-    var done = levels.filter(function(x){ return x.unlocked; });
-    var from = done.length ? done[done.length - 1].amount : Math.min(d.account.base, m.balance);
-    var prog = document.getElementById("ms-progress");
-    if(next){
-      var pct = Math.max(0, Math.min(1, (m.balance - from) / (next.amount - from)));
-      prog.innerHTML =
-        '<div class="ms-progress-label"><span>' + escapeHtml(fmtUsd(m.balance)) + "</span><span>Next: " + escapeHtml(fmtAmount(next.amount)) + "</span></div>" +
-        '<div class="ms-bar"><div class="ms-fill" style="width:' + (pct * 100).toFixed(1) + '%"></div></div>' +
-        '<div class="hint">' + escapeHtml(fmtUsd(round2(next.amount - m.balance))) + " to go · " + (pct * 100).toFixed(0) + "% of the way from " + escapeHtml(fmtAmount(from)) + "</div>";
-    }else{
-      prog.innerHTML = '<div class="ms-progress-label"><span>' + escapeHtml(fmtUsd(m.balance)) + "</span><span>Every balance milestone unlocked</span></div>";
-    }
-
-    document.getElementById("ms-balance").innerHTML = badges("balance", m.tracks.balance);
-    document.getElementById("ms-day").innerHTML = badges("day", m.tracks.day);
-    document.getElementById("ms-week").innerHTML = badges("week", m.tracks.week);
-    document.getElementById("ms-month").innerHTML = badges("month", m.tracks.month);
-
+    renderSystemMilestones(d);
     var r = m.records, cur = r.streaks.current;
     document.getElementById("ms-records").innerHTML =
       recordCard("bestDay", "Best day", r.day.best, "day") +
@@ -4800,6 +4781,31 @@
   }
   renderers.milestones = renderMilestones;
 
+  // Systems first: results, streaks, rules and milestones per system and strategy (R), then the Trade Log groups ($).
+  var msScope = "real";
+  function renderSystemMilestones(d){
+    var sc = document.getElementById("ms-sys-scope"); if(!sc) return;
+    sc.innerHTML = [["real", "Live + forward"], ["bt", "Backtest"], ["all", "All"]].map(function(m){
+      return '<button type="button" class="bt-chip' + (msScope === m[0] ? " on" : "") + '" data-msscope="' + m[0] + '">' + m[1] + "</button>"; }).join("");
+    var list = syScopeList(msScope);
+    document.getElementById("ms-systems").innerHTML = syTrades(list).length ? sySummaryTable(list) : '<div class="hint">No finished ' + SY_FAMILY + " trades " + (msScope === "bt" ? "in backtests" : msScope === "all" ? "yet" : "live yet") + ".</div>";
+    var s = sySummary(list), cards = [];
+    [10, 25, 50, 100, 250, 500].forEach(function(m){ cards.push([m + " trades", s.counts[m], s.counts[m] ? "Reached " + fmtDay(s.counts[m]) : s.n + " so far"]); });
+    [5, 10, 25, 50, 100].forEach(function(m){ cards.push(["+" + m + "R in total", s.rHits[m], s.rHits[m] ? "Reached " + fmtDay(s.rHits[m]) : "now " + syFmtR(s.tot)]); });
+    document.getElementById("ms-sys-ms").innerHTML =
+      '<div class="ms-badge ' + (s.high ? "unlocked" : "locked") + '">' + (s.high && isRecent("day", s.high.date) ? '<span class="ms-new">NEW</span>' : "") + '<div class="ms-amt">Equity high</div><div class="ms-sub">' +
+        (s.high ? escapeHtml(syFmtR(s.high.r) + " on " + fmtDay(s.high.date)) : "none yet") + "</div></div>" +
+      '<div class="ms-badge ' + (s.bestW ? "unlocked" : "locked") + '"><div class="ms-amt">Best win run</div><div class="ms-sub">' + s.bestW + " in a row</div></div>" +
+      cards.map(function(x){ return '<div class="ms-badge ' + (x[1] ? "unlocked" : "locked") + '">' + (x[1] && isRecent("day", x[1]) ? '<span class="ms-new">NEW</span>' : "") +
+        '<div class="ms-amt">' + escapeHtml(x[0]) + '</div><div class="ms-sub">' + escapeHtml(x[2]) + "</div></div>"; }).join("");
+    // where the risk plan changes size (what the bot does), from the account the system trades on
+    var mt = (settings.accounts || []).filter(function(a){ return /mtrading/i.test(a.name); })[0], bal = mt ? deriveAccount(mt.id).account.balance : null;
+    document.getElementById("ms-riskplan").innerHTML = "Risk plan: 0.01 × 5 until $2,500, then 2% a trade, then 1% from $10,000." +
+      (bal !== null ? " " + escapeHtml(mt.name) + " is at " + escapeHtml(fmtUsd(bal)) + (bal < 2500 ? ", so the bot stays at 0.01 × 5." : bal < 10000 ? ", so the bot risks 2%." : ", so the bot risks 1%.") : "");
+    document.getElementById("ms-groups").innerHTML = groupsTable(d, null);
+  }
+  document.getElementById("ms-sys-scope").addEventListener("click", function(ev){ var b = ev.target.closest("[data-msscope]"); if(!b) return; msScope = b.dataset.msscope; renderMilestones(); });
+
   // ---------- weekly review ----------
   var weekOffset = 0;   // 0 = this week, -1 = last week, ...
   var WEEK_WIN_RATE_LABEL = "Win rate (by idea, excl. BE)";
@@ -4814,12 +4820,26 @@
     return getWeekRange(d);
   }
 
-  // Rules broken in the week's day reviews (Day Review tab).
+  // Rules followed this week on the system trades (live + forward test).
   function weekRulesCard(range){
-    var revs = (settings.dayReviews || []).filter(function(r){ return r.date >= range.start && r.date <= range.end; });
-    if(!revs.length) return "";
-    var n = sum(revs.map(function(r){ return r.items.filter(function(it){ return it.s === "broke"; }).length; }));
-    return statCard("wkRules", "Rules broken", '<span class="' + (n ? "neg" : "pos") + '">' + n + "</span>", revs.length + " day" + (revs.length === 1 ? "" : "s") + " reviewed");
+    var tr = syTrades(syScopeList("real").filter(function(e){ return e.date >= range.start && e.date <= range.end; }));
+    if(!tr.length) return "";
+    var ok = tr.filter(function(e){ return e.rulesOk; }).length;
+    return statCard("wkRules", "Rules followed (" + SY_FAMILY + ")", '<span class="' + (ok === tr.length ? "pos" : "neg") + '">' + ok + " of " + tr.length + "</span>", "trades marked as by the rules");
+  }
+  function renderWeekSystems(range){
+    var box = document.getElementById("wk-systems"); if(!box) return;
+    var real = syScopeList("real"), wk = real.filter(function(e){ return e.date >= range.start && e.date <= range.end; });
+    var bt = syTrades(syScopeList("bt").filter(function(e){ return e.date >= range.start && e.date <= range.end; })).length;
+    var h = syHealth(real, todayStr());
+    var vText = { Continue: "trading like 2020–26", Caution: "stay at minimum size and keep logging", Pause: "minimum size only, or stop, and review" }[h.verdict];
+    box.innerHTML =
+      '<div class="sy-hc-verdict hc-' + h.verdict.toLowerCase() + '"><b>' + SY_FAMILY + ": " + (h.n < 30 && h.verdict === "Continue" ? "Early days" : h.verdict) + "</b><span>" +
+        escapeHtml(h.n < 30 ? h.n + " live trade" + (h.n === 1 ? "" : "s") + " so far; most health lines need about 30." : vText) + "</span></div>" +
+      '<h3 class="field-gap">This week (live + forward test)</h3>' + (syTrades(wk).length ? sySummaryTable(wk) : '<div class="hint">No finished system trades this week.</div>') +
+      (bt ? '<div class="hint">Plus ' + bt + " backtest trade" + (bt === 1 ? "" : "s") + " logged this week.</div>" : "") +
+      '<h3 class="field-gap">Each strategy\'s health (all live trades so far)</h3>' + syStrategyHealthTable(real) +
+      '<h3 class="field-gap">Systems vs own trades vs signals this week ($)</h3>' + groupsTable(deriveView(), range);
   }
   function renderWeekly(){
     var range = shownWeekRange();
@@ -4837,6 +4857,7 @@
       weekRulesCard(range);
 
     document.getElementById("weekly-empty").hidden = w.logged !== 0;
+    renderWeekSystems(range);
   }
   renderers.weekly = renderWeekly;
 
@@ -6976,6 +6997,93 @@
     return { n: n, lines: lines, bad: bad, warn: warn, verdict: verdict };
   }
 
+
+  // ---------- system families (one tab each); the 4 gold strategies are one family ----------
+  var SY_FAMILY = "Gold ORB System";
+  function syScopeList(scope){
+    return (settings.sysLog || []).filter(function(e){
+      if(scope === "bt") return e.mode === "Backtest";
+      if(scope === "all") return true;
+      return e.mode === "Live" || e.mode === "Forward test";
+    });
+  }
+  // Finished trades in time order with their R.
+  function syTrades(list){
+    return list.filter(function(e){ return !e.skipped && sySys(e.system) && syR(e) !== null; })
+      .sort(function(a, b){ return (a.date + (a.candle || "")) < (b.date + (b.candle || "")) ? -1 : 1; });
+  }
+  // Wins / losses / streaks / rules / milestones for a list of system trades (R).
+  function sySummary(list){
+    var tr = syTrades(list), rs = tr.map(syR), n = rs.length;
+    var w = 0, l = 0, be = 0, tot = 0, run = null, best = { W: 0, L: 0 }, ok = 0, eq = 0, peak = 0, high = null, counts = {}, rHits = {};
+    tr.forEach(function(e, k){
+      var r = rs[k], t = r > 0.02 ? "W" : r < -0.02 ? "L" : "BE";
+      tot += r; if(t === "W") w++; else if(t === "L") l++; else be++;
+      if(t !== "BE"){ run = run && run.type === t ? { type: t, count: run.count + 1 } : { type: t, count: 1 }; if(run.count > best[t]) best[t] = run.count; }
+      if(e.rulesOk) ok++;
+      eq += r; if(eq > peak + 1e-9){ peak = eq; high = { r: peak, date: e.date }; }
+      [10, 25, 50, 100, 250, 500].forEach(function(m){ if(k + 1 === m) counts[m] = e.date; });
+      [5, 10, 25, 50, 100].forEach(function(m){ if(!rHits[m] && eq >= m) rHits[m] = e.date; });
+    });
+    return { n: n, w: w, l: l, be: be, win: w + l ? w / (w + l) : null, avg: n ? tot / n : null, tot: n ? tot : null,
+      bestW: best.W, bestL: best.L, now: run, rules: n ? ok / n : null, rulesOk: ok, high: high, counts: counts, rHits: rHits, last: rs };
+  }
+  // A guide per strategy: recent avg R against what it made in the test (the basket check is the main one).
+  function syStrategyHealth(sys, list){
+    var s = sySummary(list.filter(function(e){ return e.system === sys.name; }));
+    var rec = s.last.slice(-30), avg = rec.length ? rec.reduce(function(a, b){ return a + b; }, 0) / rec.length : null;
+    var run = 0, worst = 0; s.last.forEach(function(r){ if(r < -0.5){ run++; worst = Math.max(worst, run); } else if(r > 0.05) run = 0; });
+    var st = s.n < 20 ? "wait" : avg < 0 || run >= 4 ? "bad" : avg < sys.tested.avg / 2 || run >= 3 ? "warn" : "ok";
+    return { sys: sys, n: s.n, avg: avg, slNow: run, slWorst: worst, st: st };
+  }
+  function syFmtR(v){ return v === null || v === undefined || isNaN(v) ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "R"; }
+  function syRCls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
+  var SY_HC_LABEL = { ok: "OK", warn: "Watch", bad: "Warning", wait: "Not enough yet" };
+  function syStrategyHealthTable(list){
+    return '<div class="table-wrap"><table class="mini-table sy-hc-table"><thead><tr><th>Strategy</th><th>Trades</th><th>Avg R, last 30</th><th>Tested avg</th><th>SLs in a row (now · worst)</th><th>Status</th></tr></thead><tbody>' +
+      SY_SYSTEMS.map(function(sys){ var h = syStrategyHealth(sys, list);
+        return "<tr><td>" + escapeHtml(sys.name) + "</td><td>" + h.n + '</td><td class="' + syRCls(h.avg) + '">' + syFmtR(h.avg) + "</td><td>" + syFmtR(sys.tested.avg) + "</td><td>" + h.slNow + " · " + h.slWorst +
+          '</td><td><span class="hc-pill hc-' + h.st + '">' + SY_HC_LABEL[h.st] + "</span></td></tr>"; }).join("") + "</tbody></table></div>" +
+      '<div class="hint">Per strategy it\'s a guide: Watch = last 30 trades under half the tested average, or 3 SLs in a row; Warning = below 0R, or 4 in a row. Needs 20 trades. Decide on the basket check above.</div>';
+  }
+  // Results table for the 4 strategies + the family, from a list of system log entries.
+  function sySummaryTable(list){
+    var row = function(name, s, cls){
+      var now = s.now ? s.now.count + (s.now.type === "W" ? " W" : " L") : "—";
+      return '<tr class="' + (cls || "") + '"><td>' + escapeHtml(name) + "</td><td>" + s.n + "</td><td>" + s.w + " · " + s.be + " · " + s.l + "</td><td>" + (s.win === null ? "—" : Math.round(s.win * 100) + "%") +
+        '</td><td class="' + syRCls(s.avg) + '">' + syFmtR(s.avg) + '</td><td class="' + syRCls(s.tot) + '">' + syFmtR(s.tot) + "</td><td>" + s.bestW + "</td><td>" + s.bestL + "</td><td>" + now + "</td><td>" + (s.rules === null ? "—" : Math.round(s.rules * 100) + "%") + "</td></tr>";
+    };
+    return '<div class="table-wrap"><table class="bt-table sy-sum"><thead><tr><th></th><th>Trades</th><th>W · BE · L</th><th>Win rate</th><th>Avg R</th><th>Total R</th><th>Best win run</th><th>Worst losing run</th><th>Now</th><th>Rules followed</th></tr></thead><tbody>' +
+      row(SY_FAMILY + " (all 4)", sySummary(list), "sy-sum-fam") +
+      SY_SYSTEMS.map(function(sys){ return row(sys.name, sySummary(list.filter(function(e){ return e.system === sys.name; })), "sy-sum-sub"); }).join("") + "</tbody></table></div>";
+  }
+  // Trade Log ideas grouped: the system (and each strategy), own manual trades, each signal source. $ by idea.
+  function ideaGroupKey(d, idea){
+    var r = d.byId[idea.tradeIds[0]], t = r && r.trade;
+    if(t && t.system && sySys(t.system)) return t.system;
+    return idea.source === "Own Trade" ? "Own trades (manual)" : (idea.source || "Other");
+  }
+  function groupsTable(d, range){
+    var ideas = d.ideas.filter(function(i){ return ideaClosed(i) && (!range || (i.date >= range.start && i.date <= range.end)); });
+    var by = {}; ideas.forEach(function(i){ var k = ideaGroupKey(d, i); (by[k] = by[k] || []).push(i); });
+    var sysNames = SY_SYSTEMS.map(function(s){ return s.name; });
+    var fam = []; sysNames.forEach(function(n){ fam = fam.concat(by[n] || []); });
+    fam.sort(function(a, b){ return a.id - b.id; });
+    var rows = [];
+    if(fam.length) rows.push([SY_FAMILY + " (all 4)", fam, "sy-sum-fam"]);
+    sysNames.forEach(function(n){ if(by[n]) rows.push([n, by[n], "sy-sum-sub"]); });
+    Object.keys(by).filter(function(k){ return sysNames.indexOf(k) < 0; }).sort(function(a, b){ return a === "Own trades (manual)" ? -1 : b === "Own trades (manual)" ? 1 : a < b ? -1 : 1; })
+      .forEach(function(k){ rows.push([k, by[k], ""]); });
+    if(!rows.length) return '<div class="hint">No closed trades' + (range ? " this week" : "") + ".</div>";
+    return '<div class="table-wrap"><table class="bt-table sy-sum"><thead><tr><th></th><th>Ideas</th><th>W · BE · L</th><th>Win rate</th><th>Net</th><th>Avg per idea</th><th>Best win run</th><th>Worst losing run</th><th>Now</th></tr></thead><tbody>' +
+      rows.map(function(g){
+        var list = g[1], st = winLossStats(list), sk = streakStats(list), net = round2(sum(list.map(function(i){ return i.pl; })));
+        var now = sk.current ? sk.current.count + " " + sk.current.type : "—";
+        return '<tr class="' + g[2] + '"><td>' + escapeHtml(g[0]) + "</td><td>" + st.count + "</td><td>" + st.wins + " · " + st.be + " · " + st.losses + "</td><td>" + fmtPct(st.winRate) + "</td><td>" + fmtMoney(net) + "</td><td>" + fmtMoney(round2(net / list.length)) +
+          "</td><td>" + (sk.longestWin ? sk.longestWin.count : 0) + "</td><td>" + (sk.longestLoss ? sk.longestLoss.count : 0) + "</td><td>" + now + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+
   (function(){
     function $(id){ return document.getElementById(id); }
     var view = $("view-systems"); if(!view) return;
@@ -7179,7 +7287,8 @@
         '<div class="sy-hc-rules hint"><b>How it decides:</b> Continue = no warnings and at most 1 "watch". Caution = any warning, or 2+ "watch". Pause = avg R over the last 100 below 0 together with a drawdown over 10R, or 3+ warnings. One bad week means nothing — judge it monthly. Lines need about 30 trades before they count.</div>' +
         '<div class="sy-hc-check"><input type="text" id="sy-hc-note" placeholder="Note for this check (optional): what you decided and why">' +
           '<button type="button" class="primary small" data-act="hcheck">Mark checked today</button></div>' +
-        (hs.checked.length ? '<div class="hint">Checks: ' + hs.checked.slice(-6).reverse().map(function(c){ return escapeHtml(c.date) + " " + escapeHtml(c.verdict) + (c.note ? " — " + escapeHtml(c.note) : ""); }).join(" · ") + "</div>" : "");
+        (hs.checked.length ? '<div class="hint">Checks: ' + hs.checked.slice(-6).reverse().map(function(c){ return escapeHtml(c.date) + " " + escapeHtml(c.verdict) + (c.note ? " — " + escapeHtml(c.note) : ""); }).join(" · ") + "</div>" : "") +
+        '<h3 class="field-gap">Each strategy</h3>' + syStrategyHealthTable(list);
     }
     function renderStats(){
       renderHealth();
