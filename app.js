@@ -272,6 +272,10 @@
       botTrades: [],                      // All Systems tab: trades imported from the bots' weekly CSV files (USDJPY, NQ VWAP, NQ noise)
       sysStatus: {},                      // All Systems tab: Live / Demo / Off per system + the history of changes
       msGrowth: 40,                       // Milestones sizing plan: the yearly growth used for "time to reach"
+      propAccounts: [],                   // Prop Firms tab: every challenge / funded account bought
+      propPayouts: [],                    // Prop Firms tab: payouts received
+      propPlan: {},                       // Prop Firms tab: plan steps ticked off (step id -> date)
+      propBudget: 0,                      // Prop Firms tab: most to spend on attempts
       sysHealth: { checked: [], scope: "real" }, // Systems health check: dates it was reviewed (+ the verdict then), and which trades it reads
       orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
       hiddenTabs: HIDE_TABS_DEFAULT.slice(), // tabs hidden from the tab bar (Settings → Tabs)
@@ -976,7 +980,11 @@
     d.btFill = Number(s.btFill) || 0;
     d.botTrades = normalizeBotTrades(s.botTrades);
     d.sysStatus = normalizeSysStatus(s.sysStatus);
-    d.msGrowth = Math.min(200, Math.max(1, Number(s.msGrowth) || 40));          // one-time backtest fills already merged (bt-fill-N.json)
+    d.msGrowth = Math.min(200, Math.max(1, Number(s.msGrowth) || 40));
+    d.propAccounts = normalizePropAccounts(s.propAccounts);
+    d.propPayouts = normalizePropPayouts(s.propPayouts);
+    d.propPlan = normalizePropPlan(s.propPlan);
+    d.propBudget = Math.max(0, Number(s.propBudget) || 0);          // one-time backtest fills already merged (bt-fill-N.json)
     var sh = (s.sysHealth && typeof s.sysHealth === "object") ? s.sysHealth : {};
     d.sysHealth = { scope: sh.scope === "all" ? "all" : "real",
       checked: (Array.isArray(sh.checked) ? sh.checked : []).filter(function(c){ return c && /^\d{4}-\d{2}-\d{2}$/.test(c.date || ""); }).slice(-60)
@@ -8172,6 +8180,123 @@
     }).join("");
     return '<div class="table-wrap"><table class="bt-table ms-plan"><thead><tr><th>Balance</th><th>Gold ORB risk per trade</th><th>USDJPY risk per trade</th><th>What changes</th><th>Time to reach (at ' + growth + '% a year)</th></tr></thead><tbody>' + rows + "</tbody></table></div>";
   }
+
+  // ---------- Prop Firms: the plan, every account bought, fees, passes, fails and payouts ----------
+  var PROP_STATUS = ["Challenge", "Verification", "Passed – waiting for funded", "Funded", "Failed", "Refunded"];
+  var PROP_DONE = { "Funded": "passed", "Passed – waiting for funded": "passed", "Failed": "failed", "Refunded": "closed" };
+  var PROP_PLAN = [
+    { group: "Gold + USDJPY · CFD prop that runs MT5 bots (FTMO-style)", steps: [
+      { id: "g1", text: "Live results on MTrading look like the backtest for 1–2 months (All Systems tab: both Healthy)." },
+      { id: "g2", text: "Run GoldSystems + JpyAsia on the firm's free trial for 2–3 weeks; compare spreads and fills with MTrading at the bots' entry times." },
+      { id: "g3", text: "Set the budget for attempts below, then buy one challenge: Gold + USDJPY together at 1% risk each." },
+      { id: "g4", text: "Pass the Challenge (10%), then the Verification (5%). Backtest: ~97% passed, typically ~3.5 months." },
+      { id: "g5", text: "Funded: first payout, and send part of it to the MTrading live account so it compounds." } ] },
+    { group: "NQ VWAP + NQ Noise · futures prop (Topstep-style)", steps: [
+      { id: "n1", text: "Both NQ demos match their backtests for 2–3 months (All Systems tab: Ready for live)." },
+      { id: "n2", text: "Check the firm's bot, platform and VPS rules; port the bots off MT5 if the firm doesn't run it." },
+      { id: "n3", text: "Run the ported bots on the firm's practice account and check the fills." },
+      { id: "n4", text: "Buy a $50K challenge for NQ Noise at 1 MNQ (backtest ~77% passed, ~6.5 months); VWAP at 5 MNQ in a second account (~60%, ~4 months)." },
+      { id: "n5", text: "Funded: first payout." } ] }
+  ];
+  function propId(){ return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function normalizePropAccounts(v){
+    return (Array.isArray(v) ? v : []).filter(function(a){ return a && a.id; }).slice(-500).map(function(a){
+      return { id: String(a.id).slice(0, 20), firm: String(a.firm || "").slice(0, 60), size: Math.max(0, Number(a.size) || 0),
+        systems: String(a.systems || "").slice(0, 120), bought: /^\d{4}-\d{2}-\d{2}$/.test(a.bought || "") ? a.bought : "",
+        paid: Math.max(0, Math.round((Number(a.paid) || 0) * 100) / 100), status: PROP_STATUS.indexOf(a.status) >= 0 ? a.status : "Challenge",
+        ended: /^\d{4}-\d{2}-\d{2}$/.test(a.ended || "") ? a.ended : "", notes: String(a.notes || "").slice(0, 300) }; });
+  }
+  function normalizePropPayouts(v){
+    return (Array.isArray(v) ? v : []).filter(function(p){ return p && p.id && /^\d{4}-\d{2}-\d{2}$/.test(p.date || ""); }).slice(-1000).map(function(p){
+      return { id: String(p.id).slice(0, 20), date: p.date, account: String(p.account || "").slice(0, 20), amount: Math.round((Number(p.amount) || 0) * 100) / 100, note: String(p.note || "").slice(0, 200) }; });
+  }
+  function normalizePropPlan(v){ var o = {}; v = v && typeof v === "object" ? v : {}; PROP_PLAN.forEach(function(g){ g.steps.forEach(function(s){ if(/^\d{4}-\d{2}-\d{2}$/.test(v[s.id] || "")) o[s.id] = v[s.id]; }); }); return o; }
+
+  (function(){
+    function $(id){ return document.getElementById(id); }
+    function accName(a){ return a ? (a.firm || "Account") + (a.size ? " $" + Math.round(a.size / 1000) + "K" : "") + (a.bought ? " · " + a.bought : "") : "—"; }
+    function render(){
+      var acc = settings.propAccounts || [], pay = settings.propPayouts || [], plan = settings.propPlan || {};
+      var spent = acc.reduce(function(t, a){ return t + a.paid; }, 0), paid = pay.reduce(function(t, p){ return t + p.amount; }, 0);
+      var passed = acc.filter(function(a){ return PROP_DONE[a.status] === "passed"; }).length, failed = acc.filter(function(a){ return a.status === "Failed"; }).length;
+      var active = acc.filter(function(a){ return !PROP_DONE[a.status]; }).length, funded = acc.filter(function(a){ return a.status === "Funded"; }).length;
+      var budget = Number(settings.propBudget) || 0, net = paid - spent;
+      $("prop-stats").innerHTML =
+        statCard("pa", "Accounts bought", String(acc.length), active + " in progress · " + funded + " funded") +
+        statCard("pp", "Passed / failed", passed + " / " + failed, passed + failed ? "pass rate " + Math.round(passed / (passed + failed) * 100) + "%" : "none finished yet") +
+        statCard("ps", "Spent on fees", escapeHtml(fmtUsd(spent)), budget ? "budget " + fmtUsd(budget) + " · " + fmtUsd(Math.max(0, budget - spent)) + " left" : "set a budget below") +
+        statCard("py", "Payouts received", escapeHtml(fmtUsd(paid)), pay.length + " payout" + (pay.length === 1 ? "" : "s")) +
+        statCard("pn", "Net (payouts − fees)", '<span class="' + (net > 0 ? "pos" : net < 0 ? "neg" : "") + '">' + escapeHtml((net < 0 ? "−" : "") + fmtUsd(Math.abs(net))) + "</span>", spent ? "return on fees " + Math.round(net / spent * 100) + "%" : "");
+      var bEl = $("prop-budget"); if(bEl && document.activeElement !== bEl) bEl.value = budget || "";
+      if(budget && spent >= budget) $("prop-budget-warn").textContent = "Budget reached: no new challenge until the plan says so. A fail is not a reason to change the system or raise the risk.";
+      else $("prop-budget-warn").textContent = "";
+      $("prop-plan").innerHTML = PROP_PLAN.map(function(g){
+        return '<div class="prop-plan-group"><b>' + escapeHtml(g.group) + '</b><ol class="prop-steps">' + g.steps.map(function(s){
+          var d = plan[s.id];
+          return '<li class="' + (d ? "done" : "") + '"><label><input type="checkbox" data-step="' + s.id + '"' + (d ? " checked" : "") + "> " + escapeHtml(s.text) + (d ? ' <span class="hint">✓ ' + d + "</span>" : "") + "</label></li>"; }).join("") + "</ol></div>";
+      }).join("");
+      var sel = $("pp-account"), keep = sel.value;
+      sel.innerHTML = '<option value="">—</option>' + acc.map(function(a){ return '<option value="' + a.id + '">' + escapeHtml(accName(a)) + "</option>"; }).join("");
+      sel.value = keep;
+      $("prop-accounts").innerHTML = acc.length ? '<div class="table-wrap"><table class="bt-table prop-table"><thead><tr><th>Firm · size</th><th>Systems</th><th>Bought</th><th>Paid</th><th>Status</th><th>Ended</th><th>Payouts</th><th>Notes</th><th></th></tr></thead><tbody>' +
+        acc.slice().reverse().map(function(a){
+          var got = pay.filter(function(p){ return p.account === a.id; }).reduce(function(t, p){ return t + p.amount; }, 0);
+          var cls = a.status === "Failed" ? "hc-bad" : PROP_DONE[a.status] === "passed" ? "hc-ok" : a.status === "Refunded" ? "hc-wait" : "hc-warn";
+          return "<tr><td><b>" + escapeHtml(a.firm || "—") + "</b>" + (a.size ? " $" + Math.round(a.size / 1000) + "K" : "") + "</td><td>" + escapeHtml(a.systems) + "</td><td>" + escapeHtml(a.bought) +
+            '</td><td><input type="number" class="prop-paid" data-acc="' + a.id + '" min="0" step="1" value="' + a.paid + '" title="Total paid for this account: fee, resets, monthly fees"></td>' +
+            '<td><span class="hc-pill ' + cls + '">' + escapeHtml(a.status) + '</span><br><select class="prop-status" data-acc="' + a.id + '">' + PROP_STATUS.map(function(s){ return "<option" + (s === a.status ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></td>" +
+            "<td>" + escapeHtml(a.ended || "—") + '</td><td class="' + (got > 0 ? "pos" : "") + '">' + (got ? escapeHtml(fmtUsd(got)) : "—") + '</td><td class="hint">' + escapeHtml(a.notes) +
+            '</td><td><button type="button" class="ghost small danger" data-delacc="' + a.id + '">Delete</button></td></tr>';
+        }).join("") + "</tbody></table></div>" : '<div class="hint">No accounts yet. Add each challenge when you buy it.</div>';
+      $("prop-payouts").innerHTML = pay.length ? '<div class="table-wrap"><table class="bt-table"><thead><tr><th>Date</th><th>Account</th><th>Received</th><th>Note</th><th></th></tr></thead><tbody>' +
+        pay.slice().sort(function(x, y){ return x.date < y.date ? 1 : -1; }).map(function(p){
+          var a = acc.filter(function(x){ return x.id === p.account; })[0];
+          return "<tr><td>" + p.date + "</td><td>" + escapeHtml(accName(a)) + '</td><td class="pos">' + escapeHtml(fmtUsd(p.amount)) + '</td><td class="hint">' + escapeHtml(p.note) + '</td><td><button type="button" class="ghost small danger" data-delpay="' + p.id + '">Delete</button></td></tr>';
+        }).join("") + "</tbody></table></div>" : '<div class="hint">No payouts yet.</div>';
+    }
+    $("pa-bought").value = todayStr(); $("pp-date").value = todayStr();
+    $("prop-budget").addEventListener("change", function(ev){ settings.propBudget = Math.max(0, Number(ev.target.value) || 0); saveSettings(); render(); });
+    $("prop-plan").addEventListener("change", function(ev){
+      var c = ev.target.closest("[data-step]"); if(!c) return;
+      var p = settings.propPlan || (settings.propPlan = {});
+      if(c.checked) p[c.dataset.step] = todayStr(); else delete p[c.dataset.step];
+      saveSettings(); render();
+    });
+    $("pa-add").addEventListener("click", function(){
+      var firm = $("pa-firm").value.trim(); if(!firm){ $("pa-firm").focus(); return; }
+      (settings.propAccounts || (settings.propAccounts = [])).push({ id: propId(), firm: firm, size: Number($("pa-size").value) || 0, systems: $("pa-systems").value.trim(),
+        bought: $("pa-bought").value || todayStr(), paid: Number($("pa-paid").value) || 0, status: $("pa-status").value, ended: "", notes: $("pa-notes").value.trim() });
+      settings.propAccounts = normalizePropAccounts(settings.propAccounts);
+      ["pa-firm", "pa-size", "pa-systems", "pa-paid", "pa-notes"].forEach(function(i){ $(i).value = ""; });
+      saveSettings(); render();
+    });
+    $("prop-accounts").addEventListener("change", function(ev){
+      var t = ev.target, a = (settings.propAccounts || []).filter(function(x){ return x.id === t.dataset.acc; })[0]; if(!a) return;
+      if(t.classList.contains("prop-status")){ a.status = t.value; a.ended = PROP_DONE[t.value] ? (a.ended || todayStr()) : ""; }
+      if(t.classList.contains("prop-paid")) a.paid = Math.max(0, Number(t.value) || 0);
+      saveSettings(); render();
+    });
+    $("prop-accounts").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-delacc]"); if(!b) return;
+      if(!confirm("Delete this account and its payouts from the tracker?")) return;
+      settings.propAccounts = (settings.propAccounts || []).filter(function(a){ return a.id !== b.dataset.delacc; });
+      settings.propPayouts = (settings.propPayouts || []).filter(function(p){ return p.account !== b.dataset.delacc; });
+      saveSettings(); render();
+    });
+    $("pp-add").addEventListener("click", function(){
+      var amt = Number($("pp-amount").value); if(!(amt > 0)){ $("pp-amount").focus(); return; }
+      (settings.propPayouts || (settings.propPayouts = [])).push({ id: propId(), date: $("pp-date").value || todayStr(), account: $("pp-account").value, amount: amt, note: $("pp-note").value.trim() });
+      settings.propPayouts = normalizePropPayouts(settings.propPayouts);
+      $("pp-amount").value = ""; $("pp-note").value = "";
+      saveSettings(); render();
+    });
+    $("prop-payouts").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-delpay]"); if(!b) return;
+      settings.propPayouts = (settings.propPayouts || []).filter(function(p){ return p.id !== b.dataset.delpay; });
+      saveSettings(); render();
+    });
+    renderers.prop = render;
+  })();
 
   // ---------- init ----------
   resetForm();
