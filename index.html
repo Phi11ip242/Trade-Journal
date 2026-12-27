@@ -50,6 +50,7 @@
   <nav class="tabs">
     <button id="tab-new" type="button" data-view="new">+ Log Trade</button>
     <button id="tab-list" type="button" data-view="list" class="active">Trade Log</button>
+    <button id="tab-hub" type="button" data-view="hub">All Systems</button>
     <button id="tab-systems" type="button" data-view="systems">Gold ORB System</button>
     <button id="tab-backtest" type="button" data-view="backtest">Backtest</button>
     <button id="tab-orb" type="button" data-view="orb">ORB Tester</button>
@@ -442,6 +443,39 @@
     </div>
   </section>
 
+  <!-- ============ ALL SYSTEMS VIEW ============ -->
+  <section id="view-hub" class="view hidden">
+    <div class="panel">
+      <div class="rv-rules-head"><h2 class="form-title">All systems <span class="hint">· weekly scan</span></h2><div class="bt-chips" id="hub-win"></div></div>
+      <div class="hint">Every system on one line: live or demo, this week, and how far it is from its limits. Scan it every weekend after importing the bots' files.</div>
+      <div id="hub-scan" class="field-gap"></div>
+    </div>
+    <div class="panel">
+      <h2 class="form-title">Import the bots' results</h2>
+      <div class="hint">Each weekend, pick the bots' CSV files from MetaTrader (File → Open Data Folder → MQL5 → Files): JpyAsia_trades.csv, NQVwap_trades.csv, NQNoise_trades.csv. Trades already imported are skipped, so importing the whole file again is safe. The Gold ORB System reads its own tab.</div>
+      <div class="sy-daynav field-gap">
+        <input type="file" id="hub-file" accept=".csv,text/csv" multiple>
+        <div class="field"><label for="hub-mode">Import as</label><select id="hub-mode"><option value="auto">The system's status (Live / Demo)</option><option value="Live">Live</option><option value="Demo">Demo</option></select></div>
+      </div>
+      <div class="hint field-gap" id="hub-import-msg"></div>
+    </div>
+    <div class="panel">
+      <h2 class="form-title">Monthly health check <span class="hint">· each system against its own backtest</span></h2>
+      <div class="hint">Once a month, read each card. The limits come from each system's 2020–26 backtest and were set before any live trade, so a decision never rests on one bad week.</div>
+      <div id="hub-cards" class="hub-cards field-gap"></div>
+      <details class="field-gap">
+        <summary>The rules (set in advance, same for every system)</summary>
+        <ol class="sy-rules">
+          <li><b>Size never follows results.</b> Every live system risks its fixed share of the balance (the plan in Milestones). No adding after good months, no cutting after bad ones.</li>
+          <li><b>Watch</b> when any of: drawdown past the backtest's worst; last 50 trades below the worst 50 in the backtest; a losing run as long as the backtest's longest; win rate more than 10 points under the backtest (after 50 trades); average below its normal range (after 30 trades). Watch means look closer, not act.</li>
+          <li><b>Move to demo</b> when any of: drawdown past 1.5× the backtest's worst; last 100 trades worse than any 100 in the backtest; a losing run past 1.5× the backtest's longest. Live comes off, the bot keeps running on demo so the evidence keeps coming.</li>
+          <li><b>Ready for live</b> (from demo): 100 demo trades for a new system, or 50 since it came off live, averaging at least half the backtest's average, with drawdown within the backtest's worst. For the NQ systems, live fills and costs must also be at or under the tested 0.73 points.</li>
+          <li><b>Off</b> = no bot at all: only when a system has failed on demo too, or its reason for working is gone.</li>
+        </ol>
+      </details>
+    </div>
+  </section>
+
   <!-- ============ MILESTONES VIEW ============ -->
   <section id="view-milestones" class="view hidden">
     <div class="panel">
@@ -454,6 +488,11 @@
       <div class="hint">They unlock by themselves as the system trades: trade counts and R, no money targets or deadlines.</div>
       <div class="ms-grid field-gap" id="ms-sys-ms"></div>
       <div class="hint field-gap" id="ms-riskplan"></div>
+    </div>
+    <div class="panel">
+      <div class="rv-rules-head"><h2 class="panel-title">Compounding &amp; sizing plan</h2><div class="field ms-growth-f"><label for="ms-growth">Growth a year for "time to reach" (%)</label><input type="number" id="ms-growth" min="1" max="200" step="5"></div></div>
+      <div class="hint">Balance milestones and the risk each live system takes at each one. The time to reach uses the growth rate you set, compounded; keep it well under the backtest.</div>
+      <div id="ms-plan" class="field-gap"></div>
     </div>
     <div class="panel">
       <h2 class="panel-title">Systems vs own trades vs signals</h2>

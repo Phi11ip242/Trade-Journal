@@ -269,6 +269,9 @@
       emaLog: [],                         // EMA Tester: one record per day (London open to New York close)
       sysLog: [],                         // Systems tab: one record per system trade (Gold 30 / Late Fade / Evening Fade)
       sysDays: [],                        // Systems tab day log: one record per day checked, bias + what happened per box
+      botTrades: [],                      // All Systems tab: trades imported from the bots' weekly CSV files (USDJPY, NQ VWAP, NQ noise)
+      sysStatus: {},                      // All Systems tab: Live / Demo / Off per system + the history of changes
+      msGrowth: 40,                       // Milestones sizing plan: the yearly growth used for "time to reach"
       sysHealth: { checked: [], scope: "real" }, // Systems health check: dates it was reviewed (+ the verdict then), and which trades it reads
       orbShow: null,                      // ORB Tester sessions shown; null = Asia, London and NY
       hiddenTabs: HIDE_TABS_DEFAULT.slice(), // tabs hidden from the tab bar (Settings → Tabs)
@@ -970,7 +973,10 @@
     d.emaLog = normalizeEmaLog(s.emaLog);
     d.sysLog = normalizeSysLog(s.sysLog);
     d.sysDays = normalizeSysDays(s.sysDays);
-    d.btFill = Number(s.btFill) || 0;          // one-time backtest fills already merged (bt-fill-N.json)
+    d.btFill = Number(s.btFill) || 0;
+    d.botTrades = normalizeBotTrades(s.botTrades);
+    d.sysStatus = normalizeSysStatus(s.sysStatus);
+    d.msGrowth = Math.min(200, Math.max(1, Number(s.msGrowth) || 40));          // one-time backtest fills already merged (bt-fill-N.json)
     var sh = (s.sysHealth && typeof s.sysHealth === "object") ? s.sysHealth : {};
     d.sysHealth = { scope: sh.scope === "all" ? "all" : "real",
       checked: (Array.isArray(sh.checked) ? sh.checked : []).filter(function(c){ return c && /^\d{4}-\d{2}-\d{2}$/.test(c.date || ""); }).slice(-60)
@@ -4803,8 +4809,14 @@
     var mt = (settings.accounts || []).filter(function(a){ return /mtrading/i.test(a.name); })[0], bal = mt ? deriveAccount(mt.id).account.balance : null;
     document.getElementById("ms-riskplan").innerHTML = "Risk plan: 0.01 × 5 until $2,500, then 2% a trade, then 1% from $10,000." +
       (bal !== null ? " " + escapeHtml(mt.name) + " is at " + escapeHtml(fmtUsd(bal)) + (bal < 2500 ? ", so the bot stays at 0.01 × 5." : bal < 10000 ? ", so the bot risks 2%." : ", so the bot risks 1%.") : "");
+    var gEl = document.getElementById("ms-growth"); if(gEl && document.activeElement !== gEl) gEl.value = settings.msGrowth || 40;
+    document.getElementById("ms-plan").innerHTML = msPlanHtml(bal, settings.msGrowth || 40) +
+      '<div class="hint field-gap">' + (bal !== null ? escapeHtml(mt.name) + " is at " + escapeHtml(fmtUsd(bal)) + ". " : "") +
+      "Every system risks a fixed share of the shared balance, so wins make every system's next trade bigger and losses make it smaller: that is the compounding. " +
+      "Backtest (2020–26, 1% each): the live pair grew about 64% a year compounded with a worst drawdown of −13%; plan on far less live. At the gold bot's 0.01 × 5 on a small account, the same drawdowns are about 4–5 times deeper.</div>";
     document.getElementById("ms-groups").innerHTML = groupsTable(d, null);
   }
+  document.getElementById("ms-growth").addEventListener("change", function(ev){ settings.msGrowth = Math.min(200, Math.max(1, Number(ev.target.value) || 40)); saveSettings(); renderMilestones(); });
   document.getElementById("ms-sys-scope").addEventListener("click", function(ev){ var b = ev.target.closest("[data-msscope]"); if(!b) return; msScope = b.dataset.msscope; renderMilestones(); });
 
   // ---------- weekly review ----------
@@ -7938,6 +7950,228 @@
       }
     }, 0);
   });
+
+  // ---------- All Systems: every system on one page (weekly scan, monthly health check, live / demo / off) ----------
+  // Benchmarks = the coded backtests, 2020 - 11 Dec 2026, after the costs of the account each one trades on.
+  // Gold ORB comes from its own tab's log; the bots' trades come in from their weekly CSV files.
+  var HUB_SYSTEMS = [
+    { key: "gold", name: "Gold ORB System", market: "XAUUSD · MTrading", unit: "R", file: "logged in the Gold ORB System tab", start: "Live",
+      why: "Gold NY-open boxes, only when the EMAs line up on 4H/1H/30M/15M",
+      bench: { avg: 0.178, sd: 0.895, win: 73.4, perYear: 140, maxDD: 8.4, streak: 3, worst50: -0.111, worst100: 0.032 } },
+    { key: "jpy", name: "USDJPY Asia Box", market: "USDJPY · MTrading", unit: "R", file: "JpyAsia_trades.csv", start: "Live",
+      why: "Tokyo range (19:00-00:00 NY) breakout, carried into London and New York",
+      bench: { avg: 0.108, sd: 1.313, win: 46.2, perYear: 255, maxDD: 16.0, streak: 10, worst50: -0.281, worst100: -0.100 } },
+    { key: "nqvwap", name: "NQ VWAP Pullback", market: "MNQ · AvaFutures", unit: "R", file: "NQVwap_trades.csv", start: "Demo",
+      why: "Confirmed break of the 1st VWAP band, bought on the pullback; health reads the #1 trades (max 1 a day)",
+      bench: { avg: 0.074, sd: 0.782, win: 73.7, perYear: 193, maxDD: 11.2, streak: 5, worst50: -0.205, worst100: -0.052 } },
+    { key: "nqnoise", name: "NQ Noise Area", market: "MNQ · AvaFutures", unit: "day moves", file: "NQNoise_trades.csv", start: "Demo",
+      why: "Moves beyond the normal distance from the open run into the close (Zarattini 2024)",
+      bench: { avg: 0.060, sd: 0.725, win: 41.4, perYear: 227, maxDD: 13.6, streak: 10, worst50: -0.175, worst100: -0.120 } }
+  ];
+  var HUB_STATUS = ["Live", "Demo", "Off"];
+  var HUB_NQ_COST = 0.73;        // futures cost per trade (points) used when a noise CSV has no after-cost column
+  function hubSys(k){ return HUB_SYSTEMS.filter(function(s){ return s.key === k; })[0] || null; }
+  function hubStatus(k){
+    var st = (settings.sysStatus || {})[k], sys = hubSys(k);
+    return st && HUB_STATUS.indexOf(st.status) >= 0 ? st : { status: sys ? sys.start : "Demo", since: "", history: [] };
+  }
+  // Trades of one system, oldest first: [{date, r, no, mode}]
+  function hubTrades(k){
+    if(k === "gold"){
+      return syTrades((settings.sysLog || []).filter(function(e){ return e.mode !== "Backtest"; }))
+        .map(function(e){ return { date: e.date, r: syR(e), no: 1, mode: "Live", t: e.candle || "" }; })
+        .filter(function(x){ return x.r !== null && !isNaN(x.r); })
+        .sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.t < b.t ? -1 : 1); });
+    }
+    return (settings.botTrades || []).filter(function(x){ return x.sys === k; })
+      .sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.time < b.time ? -1 : a.time > b.time ? 1 : a.no - b.no); });
+  }
+  // The trades a system is judged on: its live record while Live, its demo record while on Demo/Off;
+  // for NQ VWAP only the #1 trades (the max-1 version).
+  function hubEvalSet(k){
+    var st = hubStatus(k), mode = st.status === "Live" ? "Live" : "Demo";
+    return hubTrades(k).filter(function(x){ return x.mode === mode && (k !== "nqvwap" || x.no === 1); });
+  }
+  function hubStats(list){
+    var r = list.map(function(x){ return x.r; }), n = r.length, sum = 0, peak = 0, eq = 0, maxDD = 0, run = 0, worstRun = 0, wins = 0;
+    r.forEach(function(v){ sum += v; eq += v; if(eq > peak) peak = eq; if(peak - eq > maxDD) maxDD = peak - eq;
+      if(v < -0.02){ run++; if(run > worstRun) worstRun = run; } else if(v > 0.02) run = 0; if(v > 0) wins++; });
+    function lastAvg(m){ if(n < m) return null; var s = 0; for(var i = n - m; i < n; i++) s += r[i]; return s / m; }
+    return { n: n, avg: n ? sum / n : null, tot: sum, win: n ? wins / n * 100 : null, maxDD: maxDD, curDD: peak - eq, run: run, worstRun: worstRun,
+             last50: lastAvg(50), last100: lastAvg(100), lastDate: n ? list[n - 1].date : "" };
+  }
+  // The rules, fixed in advance from each system's own backtest. Never a size change on a hunch.
+  function hubVerdict(k){
+    var sys = hubSys(k), b = sys.bench, st = hubStatus(k), list = hubEvalSet(k), s = hubStats(list), why = [];
+    var u = sys.unit === "R" ? "R" : " day moves", f = function(v){ return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + u; };
+    var streakCut = Math.ceil(1.5 * b.streak);
+    if(st.status === "Off") return { code: "off", label: "Off", s: s, why: ["Switched off" + (st.since ? " on " + st.since : "") + "."] };
+    if(st.status === "Live"){
+      var demo = false;
+      if(s.curDD > 1.5 * b.maxDD) why.push("drawdown " + f(-s.curDD) + " is past 1.5× the backtest's worst (" + f(-1.5 * b.maxDD) + ")"), demo = true;
+      if(s.last100 !== null && s.last100 < b.worst100) why.push("last 100 trades average " + f(s.last100) + ", worse than any 100 in the backtest (" + f(b.worst100) + ")"), demo = true;
+      if(s.run > streakCut) why.push(s.run + " losses in a row, past 1.5× the backtest's longest run (" + b.streak + ")"), demo = true;
+      if(demo) return { code: "bad", label: "Move to demo", s: s, why: why };
+      if(s.curDD > b.maxDD) why.push("drawdown " + f(-s.curDD) + " is past the backtest's worst (" + f(-b.maxDD) + ")");
+      if(s.last50 !== null && s.last50 < b.worst50) why.push("last 50 trades average " + f(s.last50) + ", below the backtest's worst 50 (" + f(b.worst50) + ")");
+      if(b.streak && s.run >= b.streak) why.push(s.run + " losses in a row, as long as the backtest's longest run");
+      if(s.n >= 50 && s.win < b.win - 10) why.push("win rate " + s.win.toFixed(0) + "%, more than 10 points under the backtest's " + b.win.toFixed(0) + "%");
+      if(s.n >= 30 && s.avg < b.avg - 2 * b.sd / Math.sqrt(s.n)) why.push("average " + f(s.avg) + " is below the backtest's expected range");
+      if(why.length) return { code: "warn", label: "Watch", s: s, why: why };
+      if(s.n < 20) return { code: "wait", label: "Not enough yet", s: s, why: [s.n + " live trades so far; the checks get meaningful from about 20-30."] };
+      return { code: "ok", label: "Healthy", s: s, why: ["Within every limit the backtest sets."] };
+    }
+    // Demo: when is it ready for real money? 100 trades for a new system, 50 since it was taken off live.
+    var wasLive = (st.history || []).some(function(h){ return h.from === "Live"; });
+    var since = st.since || "", set = wasLive && since ? list.filter(function(x){ return x.date >= since; }) : list, d = hubStats(set);
+    var need = wasLive ? 50 : 100;
+    if(d.n < need) return { code: "wait", label: "Keep on demo", s: s, why: [d.n + " of " + need + " demo trades" + (wasLive ? " since it came off live" : "") + "."] };
+    if(d.avg < b.avg / 2) why.push("demo average " + f(d.avg) + " is under half the backtest's (" + f(b.avg / 2) + ")");
+    if(d.curDD > b.maxDD) why.push("demo drawdown " + f(-d.curDD) + " is past the backtest's worst");
+    if(why.length) return { code: "warn", label: "Keep on demo", s: s, why: why };
+    return { code: "ok", label: "Ready for live", s: s, why: [d.n + " demo trades averaging " + f(d.avg) + " (at least half the backtest's), drawdown within limits." + (k.indexOf("nq") === 0 ? " Check the live fills and costs are at or under the tested cost first." : "")] };
+  }
+  var HUB_CODE_CLS = { ok: "hc-ok", warn: "hc-warn", bad: "hc-bad", wait: "hc-wait", off: "hc-wait" };
+
+  // ---- bot CSV import ----
+  function hubSplitCsv(text){
+    return String(text || "").replace(/\r/g, "").split("\n").filter(function(l){ return l.trim(); }).map(function(line){
+      var out = [], cur = "", q = false;
+      for(var i = 0; i < line.length; i++){ var ch = line[i];
+        if(q){ if(ch === '"' && line[i + 1] === '"'){ cur += '"'; i++; } else if(ch === '"') q = false; else cur += ch; }
+        else if(ch === '"') q = true; else if(ch === "," || ch === ";" || ch === "\t"){ out.push(cur.trim()); cur = ""; } else cur += ch; }
+      out.push(cur.trim()); return out; });
+  }
+  // Returns { sys, rows:[trade], skipped } or { error }
+  function hubParseCsv(text, mode){
+    var rows = hubSplitCsv(text); if(rows.length < 2) return { error: "No trades in that file." };
+    var h = rows[0].map(function(x){ return x.toLowerCase(); }), col = function(name){ return h.indexOf(name); };
+    var sys = col("box pips") >= 0 ? "jpy" : col("reached (best r)") >= 0 ? "nqvwap" : col("typical day move (pts)") >= 0 ? "nqnoise" : null;
+    if(!sys) return { error: "Not a bot file (expected JpyAsia_trades.csv, NQVwap_trades.csv or NQNoise_trades.csv)." };
+    var num = function(v){ var x = parseFloat(v); return isNaN(x) ? null : x; }, out = [], skipped = 0;
+    rows.slice(1).forEach(function(c){
+      var date = (c[col("date ny")] || "").slice(0, 10); if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){ skipped++; return; }
+      var dir = (c[col("direction")] || "").toUpperCase(); if(dir !== "BUY" && dir !== "SELL"){ skipped++; return; }   // "none" = no breakout that day
+      var t = { sys: sys, date: date, dir: dir, mode: mode, no: 1, time: "", r: null, rGross: null, net: num(c[col("net $")]) };
+      if(sys === "jpy"){ t.r = num(c[col("r after costs")]); t.time = c[col("entry")] || ""; }
+      if(sys === "nqvwap"){ t.no = num(c[col("trade no")]) || 1; t.time = c[col("entry time (server)")] || ""; t.r = num(c[col("r after costs")]); t.rGross = num(c[col("r before costs")]); }
+      if(sys === "nqnoise"){ t.no = num(c[col("trade no")]) || 1; t.time = c[col("entry time (server)")] || "";
+        var unit = num(c[col("typical day move (pts)")]), pts = num(c[col("points (before costs)")]), ac = col("result after costs (day moves)");
+        t.rGross = num(c[col("result in day moves")]);
+        t.r = ac >= 0 && num(c[ac]) !== null ? num(c[ac]) : (unit ? (pts - HUB_NQ_COST) / unit : null); }
+      if(t.r === null){ skipped++; return; }
+      t.key = sys + "|" + date + "|" + t.no + "|" + t.time + "|" + dir; out.push(t);
+    });
+    return { sys: sys, rows: out, skipped: skipped };
+  }
+  function normalizeBotTrades(v){
+    return (Array.isArray(v) ? v : []).filter(function(t){ return t && hubSys(t.sys) && /^\d{4}-\d{2}-\d{2}$/.test(t.date || "") && typeof t.r === "number" && isFinite(t.r); })
+      .map(function(t){ return { sys: t.sys, date: t.date, dir: t.dir === "SELL" ? "SELL" : "BUY", mode: t.mode === "Live" ? "Live" : "Demo", no: Number(t.no) || 1,
+        time: String(t.time || "").slice(0, 20), r: Math.round(t.r * 1000) / 1000, rGross: typeof t.rGross === "number" ? Math.round(t.rGross * 1000) / 1000 : null,
+        net: typeof t.net === "number" ? Math.round(t.net * 100) / 100 : null, key: String(t.key || "").slice(0, 80) }; }).slice(-20000);
+  }
+  function normalizeSysStatus(v){
+    var o = {}; v = v && typeof v === "object" ? v : {};
+    HUB_SYSTEMS.forEach(function(sys){ var s = v[sys.key]; if(!s || HUB_STATUS.indexOf(s.status) < 0) return;
+      o[sys.key] = { status: s.status, since: /^\d{4}-\d{2}-\d{2}$/.test(s.since || "") ? s.since : "",
+        history: (Array.isArray(s.history) ? s.history : []).filter(function(h){ return h && HUB_STATUS.indexOf(h.to) >= 0; }).slice(-50)
+          .map(function(h){ return { date: String(h.date || "").slice(0, 10), from: HUB_STATUS.indexOf(h.from) >= 0 ? h.from : "", to: h.to, reason: String(h.reason || "").slice(0, 300) }; }) }; });
+    return o;
+  }
+
+  (function(){
+    function $(id){ return document.getElementById(id); }
+    var win = 7;
+    function fmt(v, unit){ if(v === null || v === undefined || isNaN(v)) return "—"; return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + (unit === "R" ? "R" : " dm"); }
+    function cls(v){ return v > 0 ? "pos" : v < 0 ? "neg" : ""; }
+    function addDays(date, n){ var d = parseLocalDate(date); d.setDate(d.getDate() + n); return fmtDateLocal(d); }
+    function render(){
+      var today = todayStr(), from = addDays(today, -(win - 1)), from28 = addDays(today, -27);
+      $("hub-win").innerHTML = [[7, "Last 7 days"], [28, "Last 28 days"]].map(function(w){ return '<button type="button" class="bt-chip' + (win === w[0] ? " on" : "") + '" data-hubwin="' + w[0] + '">' + w[1] + "</button>"; }).join("");
+      $("hub-scan").innerHTML = '<div class="table-wrap"><table class="bt-table hub-table"><thead><tr><th>System</th><th>Status</th><th>Trades</th><th>Result</th><th>Last 28 days</th><th>Total</th><th>Drawdown now · limit</th><th>Losses in a row · longest tested</th><th>Health</th></tr></thead><tbody>' +
+        HUB_SYSTEMS.map(function(sys){
+          var st = hubStatus(sys.key), v = hubVerdict(sys.key), set = hubEvalSet(sys.key), s = v.s;
+          var wk = set.filter(function(x){ return x.date >= from && x.date <= today; }), m4 = set.filter(function(x){ return x.date >= from28 && x.date <= today; });
+          var sum = function(a){ return a.reduce(function(t, x){ return t + x.r; }, 0); };
+          return "<tr><td><b>" + escapeHtml(sys.name) + '</b><div class="hint">' + escapeHtml(sys.market) + '</div></td><td><span class="hub-st hub-st-' + st.status.toLowerCase() + '">' + st.status + "</span></td><td>" + wk.length +
+            '</td><td class="' + cls(sum(wk)) + '">' + (wk.length ? fmt(sum(wk), sys.unit) : "—") + '</td><td class="' + cls(sum(m4)) + '">' + (m4.length ? fmt(sum(m4), sys.unit) : "—") +
+            '</td><td class="' + cls(s.tot) + '">' + (s.n ? fmt(s.tot, sys.unit) + ' <span class="hint">(' + s.n + ")</span>" : "—") + "</td><td>" + (s.n ? fmt(-s.curDD, sys.unit) : "—") + " · " + fmt(-1.5 * sys.bench.maxDD, sys.unit) +
+            "</td><td>" + s.run + " · " + sys.bench.streak + '</td><td><span class="hc-pill ' + HUB_CODE_CLS[v.code] + '">' + v.label + "</span></td></tr>"; }).join("") + "</tbody></table></div>" +
+        '<div class="hint">Each system is read on its live trades while Live, on its demo trades while on Demo. "dm" = typical day moves (the noise-area system\'s unit). The limit is 1.5× the worst backtest drawdown.</div>';
+      $("hub-cards").innerHTML = HUB_SYSTEMS.map(function(sys){
+        var b = sys.bench, st = hubStatus(sys.key), v = hubVerdict(sys.key), s = v.s, n = s.n;
+        var lo = n ? b.avg - 2 * b.sd / Math.sqrt(n) : null, hi = n ? b.avg + 2 * b.sd / Math.sqrt(n) : null;
+        var row = function(label, live, tested, note){ return "<tr><td>" + label + "</td><td>" + live + "</td><td>" + tested + '</td><td class="hint">' + (note || "") + "</td></tr>"; };
+        var extra = "";
+        if(sys.key === "nqvwap"){
+          var two = hubTrades("nqvwap").filter(function(x){ return x.no === 2 && x.mode === (st.status === "Live" ? "Live" : "Demo"); }), t2 = hubStats(two);
+          extra = row("#2 trades of the day", t2.n ? fmt(t2.avg, "R") + " (" + t2.n + ")" : "—", "+0.06 then −0.03R", "if these stay flat or negative, max 1 a day is the version to keep");
+        }
+        var hist = (st.history || []).slice(-6).reverse().map(function(h){ return "<li>" + escapeHtml(h.date + ": " + (h.from || "—") + " → " + h.to + (h.reason ? " (" + h.reason + ")" : "")) + "</li>"; }).join("");
+        return '<div class="hub-card"><div class="hub-card-head"><div><b>' + escapeHtml(sys.name) + '</b> <span class="hub-st hub-st-' + st.status.toLowerCase() + '">' + st.status + '</span><div class="hint">' + escapeHtml(sys.market + " · " + sys.why) + "</div></div>" +
+          '<span class="hc-pill ' + HUB_CODE_CLS[v.code] + '">' + v.label + "</span></div>" +
+          '<ul class="hub-why">' + v.why.map(function(w){ return "<li>" + escapeHtml(w.charAt(0).toUpperCase() + w.slice(1)) + "</li>"; }).join("") + "</ul>" +
+          '<div class="table-wrap"><table class="mini-table hub-cmp"><thead><tr><th></th><th>' + (st.status === "Live" ? "Live" : "Demo") + '</th><th>Backtest</th><th></th></tr></thead><tbody>' +
+          row("Trades", n, Math.round(b.perYear / 12) + " a month", s.lastDate ? "last on " + s.lastDate : "") +
+          row("Average per trade", fmt(s.avg, sys.unit), fmt(b.avg, sys.unit), n >= 10 ? "normal range for " + n + " trades: " + fmt(lo, sys.unit) + " to " + fmt(hi, sys.unit) : "") +
+          row("Win rate", s.win === null ? "—" : s.win.toFixed(0) + "%", b.win.toFixed(0) + "%", "") +
+          row("Last 50 trades", fmt(s.last50, sys.unit), "worst seen " + fmt(b.worst50, sys.unit), "") +
+          row("Last 100 trades", fmt(s.last100, sys.unit), "worst seen " + fmt(b.worst100, sys.unit), "") +
+          row("Drawdown now · worst", n ? fmt(-s.curDD, sys.unit) + " · " + fmt(-s.maxDD, sys.unit) : "—", fmt(-b.maxDD, sys.unit), "move to demo past " + fmt(-1.5 * b.maxDD, sys.unit)) +
+          row("Losses in a row now · worst", s.run + " · " + s.worstRun, String(b.streak), "move to demo past " + Math.ceil(1.5 * b.streak)) + extra +
+          "</tbody></table></div>" +
+          '<div class="hub-status-ctl"><span class="hint">Set status:</span>' + HUB_STATUS.map(function(x){ return '<button type="button" class="bt-chip small' + (st.status === x ? " on" : "") + '" data-hubset="' + x + '" data-sys="' + sys.key + '">' + x + "</button>"; }).join("") +
+          '<input type="text" class="hub-reason" id="hub-reason-' + sys.key + '" placeholder="Reason (e.g. monthly check: drawdown past the limit)"></div>' +
+          (hist ? '<ul class="hub-hist hint">' + hist + "</ul>" : "") + '<div class="hint">Results come from: ' + escapeHtml(sys.file) + "</div></div>";
+      }).join("");
+    }
+    $("hub-win").addEventListener("click", function(ev){ var b = ev.target.closest("[data-hubwin]"); if(!b) return; win = +b.dataset.hubwin; render(); });
+    $("hub-cards").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-hubset]"); if(!b) return;
+      var k = b.dataset.sys, to = b.dataset.hubset, cur = hubStatus(k); if(cur.status === to) return;
+      var reason = ($("hub-reason-" + k).value || "").trim();
+      var all = settings.sysStatus || (settings.sysStatus = {});
+      all[k] = { status: to, since: todayStr(), history: (cur.history || []).concat([{ date: todayStr(), from: cur.status, to: to, reason: reason }]).slice(-50) };
+      saveSettings(); render();
+    });
+    $("hub-file").addEventListener("change", function(ev){
+      var files = Array.prototype.slice.call(ev.target.files || []), msgs = [];
+      if(!files.length) return;
+      var left = files.length;
+      files.forEach(function(file){
+        var rd = new FileReader();
+        rd.onload = function(){
+          var pick = $("hub-mode").value, guess = hubParseCsv(rd.result, "Demo");
+          if(guess.error){ msgs.push(file.name + ": " + guess.error); }
+          else {
+            var mode = pick === "auto" ? (hubStatus(guess.sys).status === "Live" ? "Live" : "Demo") : pick;
+            var res = hubParseCsv(rd.result, mode), have = {};
+            (settings.botTrades || []).forEach(function(t){ have[t.key] = 1; });
+            var add = res.rows.filter(function(t){ return !have[t.key]; });
+            settings.botTrades = normalizeBotTrades((settings.botTrades || []).concat(add));
+            msgs.push(hubSys(res.sys).name + ": " + add.length + " new trade" + (add.length === 1 ? "" : "s") + " added as " + mode + (res.rows.length - add.length ? ", " + (res.rows.length - add.length) + " already in" : "") + (res.skipped ? ", " + res.skipped + " days without a trade" : ""));
+          }
+          if(--left === 0){ saveSettings(); $("hub-import-msg").textContent = msgs.join(" · "); ev.target.value = ""; render(); }
+        };
+        rd.readAsText(file);
+      });
+    });
+    renderers.hub = render;
+  })();
+
+  // ---- Milestones: compounding & sizing plan (balance milestones, risk per system at each) ----
+  var MS_PLAN_STEPS = [1000, 2500, 5000, 10000, 25000, 50000, 100000];
+  function msGoldRisk(bal){ return bal < 2500 ? { pct: 50 / bal * 100, txt: "0.01 × 5 (≈ $50 a full stop)" } : bal < 10000 ? { pct: 2, txt: "2% a trade" } : { pct: 1, txt: "1% a trade" }; }
+  function msPlanHtml(bal, growth){
+    var g = growth / 100, rows = MS_PLAN_STEPS.map(function(t, i){
+      var gr = msGoldRisk(t), state = bal === null ? "" : bal >= t ? "reached" : (i === 0 || bal >= MS_PLAN_STEPS[i - 1]) ? "next" : "";
+      var months = bal !== null && bal < t && g > 0 ? Math.log(t / bal) / Math.log(1 + g) * 12 : null;
+      var what = t === 2500 ? "Gold bot moves from 0.01 × 5 to 2% a trade" : t === 10000 ? "Gold bot moves to 1% a trade" : t === 1000 ? "Gold bot still at 0.01 × 5 (about 5% a full stop)" : t === 5000 ? "USDJPY trades above 0.01 lot on most days" : "Same rules; let it compound";
+      return '<tr class="' + (state === "reached" ? "ms-plan-done" : state === "next" ? "ms-plan-next" : "") + '"><td>' + fmtUsd(t) + "</td><td>" + gr.txt + " · " + gr.pct.toFixed(1) + "%</td><td>1% (0.01 lot up to a 2% cap)</td><td>" + what + "</td><td>" +
+        (state === "reached" ? "✓ reached" : months === null ? "—" : (state === "next" ? "next · " : "") + (months < 1 ? "under a month" : months < 24 ? "~" + Math.round(months) + " months" : "~" + (months / 12).toFixed(1) + " years")) + "</td></tr>";
+    }).join("");
+    return '<div class="table-wrap"><table class="bt-table ms-plan"><thead><tr><th>Balance</th><th>Gold ORB risk per trade</th><th>USDJPY risk per trade</th><th>What changes</th><th>Time to reach (at ' + growth + '% a year)</th></tr></thead><tbody>' + rows + "</tbody></table></div>";
+  }
 
   // ---------- init ----------
   resetForm();
