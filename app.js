@@ -6229,7 +6229,8 @@
     var out = { id: str(e.id) || makeId(), missed: e.missed === true, dir: e.dir === "Buy" || e.dir === "Sell" ? e.dir : "",
       time: str(e.time).slice(0, 5), legs: legs, sl: num(e.sl), legOut: legOut, legExit: legExit, legLots: legLots, legFill: legFill, logIds: logIds, account: str(e.account),
       orderType: e.orderType === "Market" || e.orderType === "Limits" ? e.orderType : "",
-      maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), copiedAt: Number(e.copiedAt) || 0 };
+      maxFor: num(e.maxFor), maxAgainst: num(e.maxAgainst), copiedAt: Number(e.copiedAt) || 0,
+      slAuto: e.slAuto === true ? true : e.slAuto === false ? false : num(e.sl) === null };   // SL follows the worst entry (100 pips) until typed by hand
     // Baskets logged as "how many hit TP + where the rest closed" become per-position results (worst first).
     if(legOut.every(function(v){ return !v; }) && hits !== null && !isNaN(hits) && out.dir){
       var lad = normalizeEmaCfg(settings && settings.emaCfg).ladder, dd = out.dir === "Sell" ? -1 : 1;
@@ -6246,7 +6247,7 @@
     d = d && typeof d === "object" ? d : {};
     var tr = function(v){ return ET_TRENDS.indexOf(v) >= 0 ? v : ""; };
     return { id: str(d.id) || makeId(), date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? d.date : todayStr(), live: d.live === true,
-      h4: tr(d.h4), h1: tr(d.h1), m30: tr(d.m30), m15: tr(d.m15),
+      h4: tr(d.h4), h1: tr(d.h1), m30: tr(d.m30), m15: tr(d.m15), bias: ["Up", "Down", "None"].indexOf(d.bias) >= 0 ? d.bias : "",
       h4o: str(d.h4o).slice(0, 40), h1o: str(d.h1o).slice(0, 40), m30o: str(d.m30o).slice(0, 40), m15o: str(d.m15o).slice(0, 40), preNotes: str(d.preNotes).slice(0, 4000), levelsNotes: str(d.levelsNotes).slice(0, 4000),
       dayNotes: str(d.dayNotes).slice(0, 4000), entries: Array.isArray(d.entries) ? d.entries.slice(0, 30).map(normalizeEmaEntry) : [],
       updatedAt: Number(d.updatedAt) || 0 };
@@ -6300,6 +6301,9 @@
     return true;
   }
   function emaBias(d){
+    if(d.bias === "Up") return { dir: "Buy", grade: "A", text: "Bias UP — looking for buys" };
+    if(d.bias === "Down") return { dir: "Sell", grade: "A", text: "Bias DOWN — looking for sells" };
+    if(d.bias === "None") return { dir: "", grade: "C", text: "No clear bias" };
     var tfs = [d.h4, d.h1, d.m30, d.m15], up = 0, dn = 0, set = 0;
     tfs.forEach(function(v){ if(v){ set++; if(v === "Up") up++; else if(v === "Down") dn++; } });
     if(!set) return { dir: "", grade: "", text: "" };
@@ -6311,6 +6315,18 @@
     return { dir: "", grade: "C", text: set < 4 ? "Set all 4 timeframes to get the bias" : "Mixed — no clear bias (C: skip or small)" };
   }
   function emaLegs(e){ return e.legs.filter(function(v){ return v !== null; }); }
+  // A trade logged without Buy/Sell but with an SL: the SL's side tells the direction.
+  function emaFixDir(e){
+    if(e.dir || e.sl === null) return;
+    var L = emaLegs(e); if(!L.length) return;
+    if(e.sl > Math.max.apply(null, L)) e.dir = "Sell"; else if(e.sl < Math.min.apply(null, L)) e.dir = "Buy";
+  }
+  // Fixed SL: 100 pips (the setting) from the worst filled entry, unless typed by hand.
+  function emaAutoSl(e){
+    if(!e.slAuto || !e.dir) return;
+    var c = emaCalc(e); if(c.worst === null) return;
+    e.sl = Math.round((c.worst + (e.dir === "Buy" ? -1 : 1) * emaCfg().slPips * FALLBACK_PIP_SIZE) * 100) / 100;
+  }
   // Basket maths. Legs are sorted worst first (highest buy / lowest sell); leg k closes at TP k,
   // where TP k = average entry + ladder[k] pips. Legs past the TPs hit close where "rest" says.
   // Planned close price of position k for an outcome (TPs from the average entry, worst position first).
@@ -6529,30 +6545,22 @@
           (d.live && !e.missed && e.dir && emaLegs(e).length ? '<span class="ot-sep"></span><button type="button" class="ghost small" data-act="send" data-e="' + i + '">' + (e.copiedAt ? "Sent ✓ — send again to update" : "Send to Trade Log") + "</button>" : "") +
         "</div></div>" +
         (e.missed ? '<div class="ot-row"><span class="label">Why I missed it</span>' + note("missedWhy", e.missedWhy, "What held you back, and what would make you take it next time", i, 2) + "</div>" : "") +
-        '<div class="ot-row"><span class="label">EMAs lined up</span>' + note("clusterNote", e.clusterNote, "Which EMAs, which TFs, at what price — e.g. 15M 200 + 30M 100 + 1H 50 all ~3768; 1M 25/50 touched twice", i, 2) + "</div>" +
-        '<div class="ot-row"><span class="label">Trend / bias</span>' + note("trendNote", e.trendNote, "With or against the trend? How wide are the EMA gaps? 1H closes vs the 25?", i) + "</div>" +
+        (!e.dir ? '<div class="warn">Pick Buy or Sell — the SL and Send to Trade Log need it.</div>' : "") +
         '<div class="ot-prices"><label>Time ' + inp("time", e.time, "e.g. 10:44", i, "numeric") + "</label></div>" +
         (d.live && !e.missed && accts.length > 1 ? '<div class="ot-row"><span class="label">Account</span><div class="bt-chips">' + accts.map(function(a){ var on = a.id === acctNow;
             return '<button type="button" class="bt-chip' + (on ? " on" : "") + '" aria-pressed="' + on + '" data-act="acct" data-e="' + i + '" data-v="' + escapeHtml(a.id) + '">' + escapeHtml(a.name) + "</button>"; }).join("") + "</div></div>" : "") +
+        '<div class="ot-row"><span class="label">EMAs — which ones, and what they meant to you</span>' + note("clusterNote", e.clusterNote, "e.g. 5M 100, rejected from it before; or 15M 200 + 30M 100 + 1H 50 all at 3607 untouched", i, 2) + "</div>" +
+        '<div class="ot-row"><span class="label">Trigger — what made you click</span>' + note("entryNote", e.entryNote, "e.g. wicked into the 5M 100 twice, then CISD + engulfing on the 5M", i, 2) + "</div>" +
         '<div class="ot-row"><span class="label">Positions <span class="hint">— prices from MT5: entry, lots, market or limit, where it closed, and the exit price (the grey price is the plan)</span></span>' +
           '<div class="et-legs">' + e.legs.map(legRow).join("") + "</div>" +
           '<div class="form-actions"><button type="button" class="ghost small" data-act="fill5" data-e="' + i + '">Same price for all 5</button></div>' +
           '<div class="et-quick"><span class="hint">Quick fill, worst position first — how many hit their TP (the rest get BE):</span><div class="bt-chips">' +
             quick.map(function(q){ return '<button type="button" class="bt-chip" data-act="quick" data-e="' + i + '" data-v="' + q + '">' + (q === 0 ? "None" : q) + "</button>"; }).join("") +
             '<button type="button" class="bt-chip" data-act="quick" data-e="' + i + '" data-v="clear">Clear results</button></div></div></div>' +
-        '<div class="ot-prices"><label>SL (one for all) ' + inp("sl", numVal(e.sl), "", i) + "</label></div>" +
-        '<div class="form-actions"><button type="button" class="ghost small" data-act="slp" data-p="' + cfg.slPips + '" data-e="' + i + '">SL ' + cfg.slPips + " pips</button>" +
-          (cfg.slPips !== 120 ? '<button type="button" class="ghost small" data-act="slp" data-p="120" data-e="' + i + '">SL 120 pips</button>' : "") +
-          '<span class="hint">from the worst entry</span></div>' +
-        '<div class="ot-row"><span class="label">Entry — what made you click</span>' + note("entryNote", e.entryNote, "e.g. 2nd stack of touches on the 1M 25/50, closed above the 25, spammed 5 in", i) + "</div>" +
-        '<div class="ot-row"><span class="label">SL</span>' + note("slNote", e.slNote, "Why the SL is there", i) + "</div>" +
-        '<div class="ot-row"><span class="label">TP plan</span>' + note("tpNote", e.tpNote, "Anything different from the usual ladder", i) + "</div>" +
-        '<div class="ot-row"><span class="label">Management</span>' + note("mgmtNote", e.mgmtNote, "Net BE at +30? Every SL move with the time and why", i, 2) + "</div>" +
-        '<div class="ot-row"><span class="label">How it played out</span>' + note("resultNote", e.resultNote, "e.g. TP1 and TP2 hit, net BE on the rest after the 1M 25 broke", i) + "</div>" +
-        '<div class="ot-prices">' +
-          "<label>Max pips for " + inp("maxFor", numVal(e.maxFor), "how far it ran", i) + "</label>" +
-          "<label>Max pips against " + inp("maxAgainst", numVal(e.maxAgainst), "worst heat", i) + "</label>" +
-        "</div>" +
+        '<div class="ot-prices"><label>SL ' + inp("sl", numVal(e.sl), e.dir ? "" : "pick Buy or Sell", i) + "</label>" +
+          '<span class="hint">' + (e.slAuto ? "auto: " + cfg.slPips + " pips from the worst entry" : 'typed by hand · <button type="button" class="linklike" data-act="slauto" data-e="' + i + '">back to auto ' + cfg.slPips + " pips</button>") + "</span></div>" +
+        '<div class="hint et-fixed">Management (fixed): TPs ' + cfg.ladder.map(function(v){ return "+" + v; }).join(" / ") + " pips, worst position first · break-even on the rest at TP1 (+" + cfg.ladder[0] + ") · runner trailed.</div>" +
+        '<div class="ot-row"><span class="label">How it played out</span>' + note("resultNote", e.resultNote, "e.g. TP1–TP4 hit, runner trailed out at +100", i) + "</div>" +
         '<div class="ot-calc" data-calc="' + i + '">' + calcText(d, e, i) + "</div>" +
       "</div>";
     }
@@ -6561,16 +6569,14 @@
       $("et-date-label").textContent = dayLabel(curDate);
       var wd = parseLocalDate(curDate).getDay(), off = wd === 0 || wd === 6;
       var d = find(curDate) || normalizeEmaDay({ date: curDate, live: curDate >= todayStr() });
+      d.entries.forEach(emaFixDir);
       $("et-day").innerHTML = off ? '<div class="ot-closed">Weekend — no trading</div>' :
         '<div class="ot-card' + (d.live ? " ot-live-card" : "") + '">' +
           '<div class="ot-head"><div><strong>Pre-London 08:40 → New York open 16:30</strong></div>' +
             '<div class="bt-chips"><button type="button" class="bt-chip' + (!d.live ? " on" : "") + '" data-act="mode" data-v="bt">Backtest</button><button type="button" class="bt-chip' + (d.live ? " on" : "") + '" data-act="mode" data-v="live">Live</button></div></div>' +
-          '<div class="ot-row"><span class="label">Pre-London read <span class="hint">— from 08:40: how the EMAs look after NY PM and Asia</span></span>' +
-            [["h4", "4H"], ["h1", "1H"], ["m30", "30M"], ["m15", "15M"]].map(function(k){ return emaOrderRow(k[0], k[1], d[k[0] + "o"], chips(k[0], ET_TRENDS, d[k[0]]), "et-trend"); }).join("") +
-            '<div class="hint">Type the EMAs top to bottom as they sit on the chart (add P for price). Up = 25 above 50 above 100 above 200 and price above the 25 · Down = the reverse · anything else = Ranging. The number is the score: +1 fully up, −1 fully down.</div>' +
-            '<div data-calc="bias">' + etBiasHtml(d) + "</div>" +
-            note("preNotes", d.preNotes, "What's the story? Gaps between the EMAs, what Asia did, which side you want to trade", undefined, 2) + "</div>" +
-          '<div class="ot-row"><span class="label">EMA levels I\'m watching</span>' + note("levelsNotes", d.levelsNotes, "e.g. 3768 = 15M 200 + 30M 100 + 1H 50 (sell zone); 3741 = 5M 800 + 15M 200 (buy zone)", undefined, 2) + "</div>" +
+          '<div class="ot-row"><span class="label">Bias</span><div class="bt-chips">' + chips("bias", ["Up", "Down", "None"], d.bias || (emaBias(d).dir === "Buy" ? "Up" : emaBias(d).dir === "Sell" ? "Down" : ""), undefined, ["Up — buys", "Down — sells", "No clear bias"]) + "</div>" +
+            note("preNotes", d.preNotes, "The story: how the EMAs look, what Asia did, which side you want to trade", undefined, 2) + "</div>" +
+          '<div class="ot-row"><span class="label">EMA levels I\'m watching <span class="hint">— and what they mean to you</span></span>' + note("levelsNotes", d.levelsNotes, "e.g. 3768 = 15M 200 + 30M 100 + 1H 50 (sell zone); 3741 = 5M 800 + 15M 200 (buy zone)", undefined, 2) + "</div>" +
           '<div class="et-sessions">' + sessionStatus(d) + '<span class="hint">One loss per session, then done for that session.</span></div>' +
           d.entries.map(function(e, i){ return entryBlock(d, e, i); }).join("") +
           '<div class="form-actions"><button type="button" class="ghost small" data-act="add">+ Trade</button><button type="button" class="ghost small" data-act="addmissed">+ Missed setup</button></div>' +
@@ -6657,12 +6663,14 @@
           var e = entryAt(d, +btn.dataset.e);
           if(g === "hits"){ v = +v; e.hits = e.hits === v ? null : v; }
           else e[g] = e[g] === v ? "" : v;
+          if(g === "dir") emaAutoSl(e);
         }
         else d[g] = d[g] === v ? "" : v;
         touch(d); renderDay(); renderStats(); return;
       }
       if(act === "mode"){ var d1 = rec(); d1.live = btn.dataset.v === "live"; touch(d1); renderDay(); renderStats(); return; }
       if(act === "add" || act === "addmissed"){ var d2 = rec(); d2.entries.push(normalizeEmaEntry({ missed: act === "addmissed" })); touch(d2); renderDay(); return; }
+      if(act === "slauto"){ var dsa = rec(), esa = entryAt(dsa, +btn.dataset.e); esa.slAuto = true; emaAutoSl(esa); touch(dsa); renderDay(); renderStats(); return; }
       if(act === "taken" || act === "missed"){ var d3 = rec(); entryAt(d3, +btn.dataset.e).missed = act === "missed"; touch(d3); renderDay(); renderStats(); return; }
       if(act === "save"){ saveNow(); return; }
       if(act === "lo"){
@@ -6686,7 +6694,7 @@
         var d7 = rec(), e7 = entryAt(d7, +btn.dataset.e), first = emaLegs(e7)[0];
         if(first === undefined) return;
         for(var k = 0; k < ET_MAX_LEGS; k++) e7.legs[k] = first;
-        touch(d7); renderDay(); renderStats(); return;
+        emaAutoSl(e7); touch(d7); renderDay(); renderStats(); return;
       }
       if(act === "slp"){
         var d4 = rec(), e4 = entryAt(d4, +btn.dataset.e), c4 = emaCalc(e4);
@@ -6699,6 +6707,7 @@
         else { efl.legFill[kf] = efl.legFill[kf] === vf ? "" : vf; if(efl.legOut[kf] === "NF") efl.legOut[kf] = ""; }
         // the trade's entry type follows the positions: any limit = Limits, all market = Market
         var fl = []; efl.legs.forEach(function(v, z){ if(v !== null && efl.legOut[z] !== "NF" && efl.legFill[z]) fl.push(efl.legFill[z]); });
+        emaAutoSl(efl);
         if(fl.indexOf("L") >= 0 || efl.legs.some(function(v, z){ return v !== null && efl.legOut[z] === "NF"; })) efl.orderType = "Limits"; else if(fl.length) efl.orderType = "Market";
         touch(dfl); renderDay(); renderStats(); return;
       }
@@ -6727,7 +6736,8 @@
       var d = rec(), val = NUMS[k] ? num(tg.value.replace(",", ".")) : tg.value;
       if(tg.dataset.e !== undefined){
         var e = entryAt(d, +tg.dataset.e);
-        if(k === "leg") e.legs[+tg.dataset.leg] = val;
+        if(k === "leg"){ e.legs[+tg.dataset.leg] = val; if(e.slAuto){ emaAutoSl(e); var slIn = $("et-day").querySelector('input[data-k="sl"][data-e="' + tg.dataset.e + '"]'); if(slIn && document.activeElement !== slIn) slIn.value = e.sl === null ? "" : String(e.sl); } }
+        else if(k === "sl"){ e.sl = val; e.slAuto = false; }
         else if(k === "lx") e.legExit[+tg.dataset.leg] = val;
         else if(k === "ll") e.legLots[+tg.dataset.leg] = val !== null && val > 0 ? val : null;
         else e[k] = k === "time" ? str(val).slice(0, 5) : val;
@@ -6760,20 +6770,20 @@
 
     // ----- CSV: one row per trade or missed setup -----
     $("et-csv").addEventListener("click", function(){
-      var head = ["Date", "Day", "Backtest or live", "Taken or missed", "Session", "4H trend", "1H trend", "30M trend", "15M trend", "Bias", "Pre-London read", "EMA levels watched", "Direction", "Time", "Entry type",
+      var head = ["Date", "Day", "Backtest or live", "Taken or missed", "Session", "Bias", "Story", "EMA levels watched", "Direction", "Time", "Entry type",
         "Positions", "Entry 1", "Entry 2", "Entry 3", "Entry 4", "Entry 5", "Average entry", "SL", "SL pips (worst entry)", "TP ladder", "R if all TPs hit",
         "Result 1", "Result 2", "Result 3", "Result 4", "Result 5", "Positions that hit TP", "Pips", "R",
-        "Max pips for", "Max pips against", "EMAs lined up", "Trend / bias", "Entry notes", "SL notes", "TP plan", "Management", "Result notes", "Why missed", "Day notes"];
+        "EMAs (what they meant)", "Trigger", "How it played out", "Why missed", "Day notes"];
       var out = [head];
       log().slice().sort(function(a, b){ return a.date < b.date ? -1 : 1; }).forEach(function(d){
-        var day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(d.date).getDay()];
+        var day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseLocalDate(d.date).getDay()], b = emaBias(d);
         d.entries.filter(used).forEach(function(e){
+          emaFixDir(e);
           var c = emaCalc(e);
-          out.push([d.date, day, d.live ? "Live" : "Backtest", e.missed ? "Missed" : "Taken", emaSession(e.time), d.h4, d.h1, d.m30, d.m15, emaBias(d).text, d.preNotes, d.levelsNotes, e.dir, e.time, e.orderType,
+          out.push([d.date, day, d.live ? "Live" : "Backtest", e.missed ? "Missed" : "Taken", emaSession(e.time), b.dir === "Buy" ? "Up" : b.dir === "Sell" ? "Down" : b.grade ? "None" : "", d.preNotes, d.levelsNotes, e.dir, e.time, e.orderType,
             c.noFill ? "Not filled" : c.n].concat(e.legs, [c.avg, e.sl, c.slPips, c.tps.join(" / "), c.plannedR],
-            e.legOut.map(function(o, k){ return /^\d+$/.test(o) ? "TP +" + o : o === "BE" ? "Net BE" : o === "SL" ? "SL" : o === "X" ? "Exit " + (e.legExit[k] === null ? "?" : e.legExit[k]) : o === "NF" ? "Not filled" : ""; }),
-            [c.hit, c.pips, c.r,
-            e.maxFor, e.maxAgainst, e.clusterNote, e.trendNote, e.entryNote, e.slNote, e.tpNote, e.mgmtNote, e.resultNote, e.missedWhy, d.dayNotes]));
+            e.legOut.map(function(o, k){ return /^TP[1-5]$/.test(o) ? o : /^\d+$/.test(o) ? "TP +" + o : o === "BE" ? "Net BE" : o === "SL" ? "SL" : o === "TS" ? "Trail SL" : o === "R" ? "Open" : o === "X" ? "Exit " + (e.legExit[k] === null ? "?" : e.legExit[k]) : o === "NF" ? "Not filled" : ""; }),
+            [c.hit, c.pips, c.r, e.clusterNote, e.entryNote, e.resultNote, e.missedWhy, d.dayNotes]));
         });
       });
       var csv = out.map(function(r){ return r.map(function(v){ v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(","); }).join("\n");
