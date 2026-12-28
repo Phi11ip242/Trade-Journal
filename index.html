@@ -505,7 +505,7 @@
     </div>
     <div class="panel">
       <h2 class="form-title">Import the bots' results</h2>
-      <div class="hint">Each weekend, pick the bots' CSV files from MetaTrader (File → Open Data Folder → MQL5 → Files): JpyAsia_trades.csv, NQVwap_trades.csv, NQNoise_trades.csv. Trades already imported are skipped, so importing the whole file again is safe. The Gold ORB System reads its own tab.</div>
+      <div class="hint"><b>USDJPY: every evening</b> once its trade has closed (by 20:30 SAST at the latest, or after the phone message). Pick JpyAsia_trades.csv from MetaTrader (File → Open Data Folder → MQL5 → Files): live days also go into the Trade Log as Own Trade · USDJPY Asia Box, with MT5's own net $, so your balance is right for sizing. <b>NQ demos: each weekend</b> (NQVwap_trades.csv, NQNoise_trades.csv). Trades already imported are skipped, so picking the whole file again is safe. The Gold ORB System reads its own tab.</div>
       <div class="sy-daynav field-gap">
         <input type="file" id="hub-file" accept=".csv,text/csv" multiple>
         <div class="field"><label for="hub-mode">Import as</label><select id="hub-mode"><option value="auto">The system's status (Live / Demo)</option><option value="Live">Live</option><option value="Demo">Demo</option></select></div>
