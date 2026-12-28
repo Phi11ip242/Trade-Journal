@@ -6841,6 +6841,7 @@
         return { entry: num(p.entry), entryAuto: p.entryAuto !== false && num(p.entry) === null ? true : p.entryAuto === true,
                  lots: num(p.lots), exit: num(p.exit), how: SY_HOW.indexOf(p.how) >= 0 ? p.how : "", auto: p.auto === true }; }),
       logIds: (Array.isArray(e.logIds) ? e.logIds : []).slice(0, 5).map(str), account: str(e.account),
+      botGid: str(e.botGid).slice(0, 40),   // the gold bot's trade id when the entry came from GoldSystems_trades.csv
       createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || 0 };
   }
   var SY_HOW = ["TP1", "TP2", "TP3", "TP4", "TP5", "BE", "SL", "Trail SL", "Force Close", "Running"];   // Running = position still open
@@ -7392,6 +7393,7 @@
     }
 
     function renderAll(){ renderCards(); renderRows(); renderStats(); renderList(); }
+    syApi = { send: sendToTradeLog, refresh: function(){ try { renderAll(); } catch(err){} } };
     function setDate(d){ date = d; ed = null; tdraft = null; armed = ""; var di = $("sy-day-date"); if(di.value !== d) di.value = d; renderCards(); renderRows(); renderList(); }
 
     view.addEventListener("click", function(ev){
@@ -8089,6 +8091,93 @@
   }
   // Live USDJPY Asia Box days -> Trade Log, one trade per day: Own Trade tagged with the system, on the MTrading account,
   // with the bot's own net $ (commission and swap included) so the journal balance matches MT5. Skips days already there.
+  var syApi;   // (no initial value: the Gold ORB System tab sets it earlier in the file) set by the Gold ORB System tab: { send(entry) -> Trade Log ids, refresh() }
+  function hubMtAccount(){ return (settings.accounts || []).filter(function(a){ return /mtrading/i.test(a.name || ""); })[0] || (settings.accounts || [])[0] || null; }
+  function hubGoldKind(text){
+    var h = (hubSplitCsv(String(text || "").split("\n")[0])[0] || []).map(function(x){ return x.toLowerCase(); });
+    return h.indexOf("trade id") >= 0 && h.indexOf("tp level") >= 0 ? "trades" : h.indexOf("box start (pc time)") >= 0 ? "boxes" : "";
+  }
+  // GoldSystems_boxes.csv: one line per box per day -> the day log's bias and outcome for each box (Live).
+  // Returns the box high/low per "date|system" for the trades file.
+  function hubGoldBoxes(text, out){
+    var rows = hubSplitCsv(text), h = (rows[0] || []).map(function(x){ return x.toLowerCase(); }), col = function(n){ return h.indexOf(n); };
+    var levels = {}, days = settings.sysDays || (settings.sysDays = []), touched = {};
+    rows.slice(1).forEach(function(c){
+      var date = (c[col("date (ny)")] || "").slice(0, 10), sys = SY_SYSTEMS.filter(function(x){ return x.name === c[col("system")]; })[0];
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || !sys) return;
+      var hi = parseFloat(c[col("box high")]), lo = parseFloat(c[col("box low")]);
+      if(!isNaN(hi) && !isNaN(lo)) levels[date + "|" + sys.name] = { hi: hi, lo: lo };
+      var word = String(c[col("bias")] || "").toUpperCase(), trig = String(c[h.map(function(x){ return x.indexOf("triggers") === 0; }).indexOf(true)] || "").toLowerCase();   // its header has commas in it, so find it by its start
+      if(word === "MISSED") return;                       // bot wasn't running at the box start: leave the day as it is
+      var rec = days.filter(function(x){ return x.date === date; })[0];
+      if(!rec){ rec = normalizeSysDay({ date: date, mode: "Live" }); days.push(rec); }
+      rec.mode = "Live";
+      var ch = rec.checks[sys.key];
+      ch.bias = word === "UP" ? "Up" : word === "DOWN" ? "Down" : "No bias";
+      ch.outcome = ch.bias === "No bias" ? "No bias" : /traded/.test(trig) ? "Traded" : /still at risk/.test(trig) ? "Skipped (in a trade)" : "No trigger";
+      rec.updatedAt = Date.now(); touched[date] = 1;
+    });
+    settings.sysDays = normalizeSysDays(days);
+    out.days = Object.keys(touched).length;
+    return levels;
+  }
+  // GoldSystems_trades.csv: one line per part -> one Gold ORB System entry per trade (5 positions with MT5's fills,
+  // exits and how each closed) and its 5 Trade Log parts with MT5's own net $. Re-importing updates the same ones.
+  function hubGoldTrades(text, levels, out){
+    var rows = hubSplitCsv(text), h = (rows[0] || []).map(function(x){ return x.toLowerCase(); }), col = function(n){ return h.indexOf(n); };
+    var groups = {}, order = [];
+    rows.slice(1).forEach(function(c){
+      var id = c[col("trade id")]; if(!id) return;
+      var num = function(n){ var x = parseFloat(c[col(n)]); return isNaN(x) ? null : x; };
+      if(!groups[id]){ groups[id] = { id: id, date: (c[col("date ny")] || "").slice(0, 10), system: c[col("system")], dir: String(c[col("direction")]).toUpperCase() === "SELL" ? "Sell" : "Buy",
+        candle: c[col("trigger candle (pc time)")] || "", parts: [] }; order.push(id); }
+      groups[id].parts.push({ part: num("part") || groups[id].parts.length + 1, entry: num("entry"), lots: num("lots"), exit: num("exit"),
+        open: String(c[col("status")]).toLowerCase() !== "closed", how: c[col("how")] || "", net: num("net $") });
+    });
+    var log = settings.sysLog || (settings.sysLog = []), acc = hubMtAccount(), added = 0, updated = 0;
+    order.forEach(function(id){
+      var g = groups[id], sys = SY_SYSTEMS.filter(function(x){ return x.name === g.system; })[0];
+      if(!sys || !/^\d{4}-\d{2}-\d{2}$/.test(g.date)) return;
+      g.parts.sort(function(a, b){ return a.part - b.part; });
+      var e = log.filter(function(x){ return x.botGid === id; })[0]
+        || log.filter(function(x){ return !x.botGid && x.mode === "Live" && x.date === g.date && x.system === g.system && x.candle === g.candle; })[0];
+      var isNew = !e, lv = levels[g.date + "|" + g.system];
+      if(isNew){ e = normalizeSysEntry({ date: g.date, system: g.system, mode: "Live", createdAt: Date.now() }); log.push(e); }
+      e.botGid = id; e.mode = "Live"; e.bias = g.dir === "Buy" ? "Up" : "Down"; e.aligned = true; e.rulesOk = true;
+      if(/^\d{2}:\d{2}$/.test(g.candle)) e.candle = g.candle;
+      if(lv){ e.orbHigh = lv.hi; e.orbLow = lv.lo; }
+      e.entry = g.parts[0].entry; if(acc) e.account = acc.id;
+      e.positions = g.parts.slice(0, 5).map(function(p){
+        var how = p.open ? "Running" : (SY_HOW.indexOf(p.how) >= 0 ? p.how : "Force Close");
+        return { entry: p.entry, entryAuto: false, lots: p.lots, exit: p.open ? null : p.exit, how: how, auto: false }; });
+      // the day log's result label (R itself comes from the real fills and exits)
+      if(e.positions.some(function(p){ return p.how === "Running"; })) e.result = "";
+      else {
+        var top = 0, sgn = g.dir === "Buy" ? 1 : -1;
+        e.positions.forEach(function(p){ var m = /^TP([1-5])$/.exec(p.how); if(m) top = Math.max(top, +m[1]); });
+        if(top === 5) e.result = "TP5 (+500)";
+        else if(top === 4){
+          var run = e.positions.filter(function(p){ return p.how === "Trail SL" && p.exit !== null && p.entry !== null; })[0];
+          var rp = run ? (run.exit - run.entry) * sgn / 0.1 : 100;
+          e.result = "TP4, runner out at +" + [100, 150, 200].reduce(function(b, x){ return Math.abs(x - rp) < Math.abs(b - rp) ? x : b; }, 100);
+        }
+        else if(top >= 1) e.result = "TP" + top + " then BE";
+        else e.result = e.positions.some(function(p){ return p.how === "SL"; }) ? "Straight SL" : "Closed early";
+      }
+      e.updatedAt = Date.now();
+      if(syApi){
+        e.logIds = syApi.send(e);
+        g.parts.slice(0, 5).forEach(function(p, i){
+          var t = trades.filter(function(x){ return x.id === e.logIds[i]; })[0]; if(!t) return;
+          if(!p.open && p.net !== null) t.netUsd = p.net; else delete t.netUsd;
+        });
+      }
+      if(isNew) added++; else updated++;
+    });
+    settings.sysLog = normalizeSysLog(log);
+    if(syApi && order.length) saveTrades();
+    out.added = added; out.updated = updated;
+  }
   var JPY_SYSTEM = "USDJPY Asia Box";
   function hubJpyToTradeLog(rows){
     var have = {}, now = Date.now(), n = 0;
@@ -8185,10 +8274,20 @@
     $("hub-file").addEventListener("change", function(ev){
       var files = Array.prototype.slice.call(ev.target.files || []), msgs = [];
       if(!files.length) return;
-      var left = files.length;
-      files.forEach(function(file){
-        var rd = new FileReader();
-        rd.onload = function(){
+      Promise.all(files.map(function(file){ return new Promise(function(res){ var rd = new FileReader(); rd.onload = function(){ res({ name: file.name, text: String(rd.result || "") }); }; rd.onerror = function(){ res({ name: file.name, text: "" }); }; rd.readAsText(file); }); }))
+        .then(function(list){
+          var boxes = list.filter(function(f){ return hubGoldKind(f.text) === "boxes"; }), golds = list.filter(function(f){ return hubGoldKind(f.text) === "trades"; });
+          var levels = {}, gotGold = false;
+          boxes.forEach(function(f){ var o = {}; var lv = hubGoldBoxes(f.text, o); Object.keys(lv).forEach(function(k){ levels[k] = lv[k]; }); msgs.push("Gold boxes: " + o.days + " day" + (o.days === 1 ? "" : "s") + " of biases filled in"); gotGold = true; });
+          golds.forEach(function(f){ var o = {}; hubGoldTrades(f.text, levels, o); msgs.push("Gold trades: " + o.added + " new, " + o.updated + " updated (Gold ORB System tab + Trade Log)"); gotGold = true; });
+          if(gotGold && syApi) syApi.refresh();
+          list.filter(function(f){ return !hubGoldKind(f.text) && !/goldsystems_log/i.test(f.name); }).forEach(function(f){ hubImportOther(f); });
+          list.filter(function(f){ return /goldsystems_log/i.test(f.name); }).forEach(function(f){ msgs.push(f.name + ": not needed (the bot's text log), skipped"); });
+          saveSettings(); $("hub-import-msg").textContent = msgs.join(" · "); ev.target.value = ""; render();
+        });
+      function hubImportOther(file){
+        var rd = { result: file.text };
+        (function(){
           var pick = $("hub-mode").value, guess = hubParseCsv(rd.result, "Demo");
           if(guess.error){ msgs.push(file.name + ": " + guess.error); }
           else {
@@ -8201,10 +8300,8 @@
             msgs.push(hubSys(res.sys).name + ": " + add.length + " new trade" + (add.length === 1 ? "" : "s") + " added as " + mode + (res.rows.length - add.length ? ", " + (res.rows.length - add.length) + " already in" : "") + (res.skipped ? ", " + res.skipped + " days without a trade" : "") +
               (res.sys === "jpy" && mode === "Live" ? " · " + logged + " added to the Trade Log" : ""));
           }
-          if(--left === 0){ saveSettings(); $("hub-import-msg").textContent = msgs.join(" · "); ev.target.value = ""; render(); }
-        };
-        rd.readAsText(file);
-      });
+        })();
+      }
     });
     renderers.hub = render;
   })();
