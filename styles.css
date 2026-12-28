@@ -1555,6 +1555,8 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .hub-cmp{ width: 100%; }
 .hub-cmp td, .hub-cmp th{ white-space: normal; }
 .hub-cmp td.hint{ font-size: 12px; min-width: 120px; }
+.et-fixed{ margin: 6px 0; }
+button.linklike{ background: none; border: 0; padding: 0; color: var(--accent, #93c5fd); text-decoration: underline; cursor: pointer; font: inherit; }
 
 /* ---- Prop Firms tab ---- */
 .prop-plan-group{ margin-bottom: 10px; }
