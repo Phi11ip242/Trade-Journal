@@ -1134,8 +1134,9 @@
       closes: closes,
       lots: clean(lots),
       commission: fee,
-      grossPl: isOpen ? null : round2(sum),
-      pl: isOpen ? null : round2(sum - fee),
+      // netUsd = the broker's own net $ for the whole trade (bot imports): used as-is so the balance matches MT5
+      grossPl: isOpen ? null : (typeof t.netUsd === "number" && isFinite(t.netUsd) ? round2(t.netUsd + fee) : round2(sum)),
+      pl: isOpen ? null : (typeof t.netUsd === "number" && isFinite(t.netUsd) ? round2(t.netUsd) : round2(sum - fee)),
       slPips: slPips,
       stopDistance: slPips === null ? null : Math.abs(slPips)
     };
@@ -3517,6 +3518,8 @@
     // The form's fields on top of the stored trade, so fields the form
     // doesn't show (overDailyLimit, ...) are kept.
     var record = normalizeTrade(existing ? Object.assign({}, existing, draft) : draft);
+    // A bot trade's MT5 net $ only holds while its closes are the bot's: change them by hand and the $ is worked out again
+    if(existing && typeof existing.netUsd === "number" && JSON.stringify(existing.closes) !== JSON.stringify(record.closes)) delete record.netUsd;
 
     if(existing){
       trades[trades.indexOf(existing)] = record;
@@ -8071,7 +8074,9 @@
       var date = (c[col("date ny")] || "").slice(0, 10); if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){ skipped++; return; }
       var dir = (c[col("direction")] || "").toUpperCase(); if(dir !== "BUY" && dir !== "SELL"){ skipped++; return; }   // "none" = no breakout that day
       var t = { sys: sys, date: date, dir: dir, mode: mode, no: 1, time: "", r: null, rGross: null, net: num(c[col("net $")]) };
-      if(sys === "jpy"){ t.r = num(c[col("r after costs")]); t.time = c[col("entry")] || ""; }
+      if(sys === "jpy"){ t.r = num(c[col("r after costs")]); t.time = c[col("entry")] || "";
+        t.log = { lo: num(c[col("box low")]), hi: num(c[col("box high")]), entry: num(c[col("entry")]), exit: num(c[col("exit")]), pips: num(c[col("pips")]),
+          lots: num(c[col("lots")]), why: c[col("exit reason")] || "" }; }
       if(sys === "nqvwap"){ t.no = num(c[col("trade no")]) || 1; t.time = c[col("entry time (server)")] || ""; t.r = num(c[col("r after costs")]); t.rGross = num(c[col("r before costs")]); }
       if(sys === "nqnoise"){ t.no = num(c[col("trade no")]) || 1; t.time = c[col("entry time (server)")] || "";
         var unit = num(c[col("typical day move (pts)")]), pts = num(c[col("points (before costs)")]), ac = col("result after costs (day moves)");
@@ -8081,6 +8086,31 @@
       t.key = sys + "|" + date + "|" + t.no + "|" + t.time + "|" + dir; out.push(t);
     });
     return { sys: sys, rows: out, skipped: skipped };
+  }
+  // Live USDJPY Asia Box days -> Trade Log, one trade per day: Own Trade tagged with the system, on the MTrading account,
+  // with the bot's own net $ (commission and swap included) so the journal balance matches MT5. Skips days already there.
+  var JPY_SYSTEM = "USDJPY Asia Box";
+  function hubJpyToTradeLog(rows){
+    var have = {}, now = Date.now(), n = 0;
+    trades.forEach(function(t){ if(t.botKey) have[t.botKey] = 1; });
+    if(!(settings.pairs || []).some(function(p){ return p.pair === "USDJPY"; })) settings.pairs.push({ pair: "USDJPY", pipSize: 0.01, usdPerPip: 6.4 });
+    var acc = (settings.accounts || []).filter(function(a){ return /mtrading/i.test(a.name || ""); })[0] || (settings.accounts || [])[0];
+    rows.forEach(function(r){
+      var L = r.log; if(!L || have[r.key] || L.entry === null || L.exit === null || !L.lots) return;
+      var buy = r.dir === "BUY", why = String(L.why).toLowerCase();
+      var type = /13:30|close/.test(why) && !/stop/.test(why) ? "Force Close" : (L.pips !== null && L.pips > 0 ? "Trail SL" : "SL");
+      trades.push(normalizeTrade({
+        id: makeId(), createdAt: now + n, updatedAt: now + n, date: r.date, time: "", session: "",
+        pair: "USDJPY", direction: buy ? "Buy" : "Sell", source: "Own Trade", system: JPY_SYSTEM, account: acc ? acc.id : "",
+        entry: L.entry, stopLoss: buy ? L.lo : L.hi,
+        confirmation: JPY_SYSTEM + " · box " + L.lo + " – " + L.hi + " · " + (L.why || "closed"),
+        closes: [{ type: type, price: L.exit, lots: L.lots }], status: "Closed", newIdea: true,
+        netUsd: r.net, botKey: r.key, lesson: ""
+      }));
+      have[r.key] = 1; n++;
+    });
+    if(n) saveTrades();
+    return n;
   }
   function normalizeBotTrades(v){
     return (Array.isArray(v) ? v : []).filter(function(t){ return t && hubSys(t.sys) && /^\d{4}-\d{2}-\d{2}$/.test(t.date || "") && typeof t.r === "number" && isFinite(t.r); })
@@ -8167,7 +8197,9 @@
             (settings.botTrades || []).forEach(function(t){ have[t.key] = 1; });
             var add = res.rows.filter(function(t){ return !have[t.key]; });
             settings.botTrades = normalizeBotTrades((settings.botTrades || []).concat(add));
-            msgs.push(hubSys(res.sys).name + ": " + add.length + " new trade" + (add.length === 1 ? "" : "s") + " added as " + mode + (res.rows.length - add.length ? ", " + (res.rows.length - add.length) + " already in" : "") + (res.skipped ? ", " + res.skipped + " days without a trade" : ""));
+            var logged = res.sys === "jpy" && mode === "Live" ? hubJpyToTradeLog(res.rows) : 0;
+            msgs.push(hubSys(res.sys).name + ": " + add.length + " new trade" + (add.length === 1 ? "" : "s") + " added as " + mode + (res.rows.length - add.length ? ", " + (res.rows.length - add.length) + " already in" : "") + (res.skipped ? ", " + res.skipped + " days without a trade" : "") +
+              (res.sys === "jpy" && mode === "Live" ? " · " + logged + " added to the Trade Log" : ""));
           }
           if(--left === 0){ saveSettings(); $("hub-import-msg").textContent = msgs.join(" · "); ev.target.value = ""; render(); }
         };
