@@ -51,6 +51,7 @@
     <button id="tab-new" type="button" data-view="new">+ Log Trade</button>
     <button id="tab-list" type="button" data-view="list" class="active">Trade Log</button>
     <button id="tab-hub" type="button" data-view="hub">All Systems</button>
+    <button id="tab-prop" type="button" data-view="prop">Prop Firms</button>
     <button id="tab-systems" type="button" data-view="systems">Gold ORB System</button>
     <button id="tab-backtest" type="button" data-view="backtest">Backtest</button>
     <button id="tab-orb" type="button" data-view="orb">ORB Tester</button>
@@ -440,6 +441,58 @@
         <button type="button" id="s-pair-add">+ Add pair</button>
       </div>
       <div class="form-error field-gap" id="s-pair-error" hidden></div>
+    </div>
+  </section>
+
+  <!-- ============ PROP FIRMS VIEW ============ -->
+  <section id="view-prop" class="view hidden">
+    <div class="panel">
+      <h2 class="form-title">Prop firms</h2>
+      <div class="hint">Every challenge bought, what it cost, how it ended and what it paid. The aim: prop payouts that grow the live account.</div>
+      <div class="stats-grid field-gap" id="prop-stats"></div>
+      <div class="sy-daynav field-gap">
+        <div class="field"><label for="prop-budget">Most I'll spend on attempts ($)</label><input type="number" id="prop-budget" min="0" step="10" placeholder="e.g. 300"></div>
+        <div class="hint" id="prop-budget-warn"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2 class="form-title">The plan <span class="hint">· tick each step when it's done</span></h2>
+      <div id="prop-plan" class="field-gap"></div>
+      <details class="field-gap"><summary>Prop rules (set in advance)</summary>
+        <ol class="sy-rules">
+          <li><b>Only systems that are proven live or on demo</b> go on a prop account, with the exact rules they were tested with.</li>
+          <li><b>Never raise the risk to pass faster.</b> 1% a trade for Gold + USDJPY; the minimum sizes for the NQ bots.</li>
+          <li><b>A failed challenge is not a reason to change the system.</b> Check it against the All Systems health rules; if the system is healthy, the next attempt runs the same way.</li>
+          <li><b>Set the budget before buying,</b> and stop when it's used up until the next review.</li>
+          <li>Payouts: part goes to the MTrading live account so it compounds.</li>
+        </ol>
+      </details>
+    </div>
+    <div class="panel">
+      <h2 class="form-title">Accounts</h2>
+      <div class="grid prop-form">
+        <div class="field"><label for="pa-firm">Firm</label><input type="text" id="pa-firm" placeholder="e.g. FTMO, Topstep"></div>
+        <div class="field"><label for="pa-size">Account size ($)</label><input type="number" id="pa-size" min="0" step="1000" placeholder="100000"></div>
+        <div class="field"><label for="pa-systems">Systems on it</label><input type="text" id="pa-systems" placeholder="e.g. Gold ORB + USDJPY, 1% each"></div>
+        <div class="field"><label for="pa-bought">Bought</label><input type="date" id="pa-bought"></div>
+        <div class="field"><label for="pa-paid">Paid ($)</label><input type="number" id="pa-paid" min="0" step="1" placeholder="fee"></div>
+        <div class="field"><label for="pa-status">Stage</label><select id="pa-status"><option>Challenge</option><option>Verification</option><option>Funded</option></select></div>
+        <div class="field"><label for="pa-notes">Notes</label><input type="text" id="pa-notes" placeholder="optional"></div>
+        <div class="field"><span class="label">&nbsp;</span><button type="button" class="primary" id="pa-add">Add account</button></div>
+      </div>
+      <div class="hint">Update the stage as it moves on (Challenge → Verification → Funded, or Failed). Add resets or monthly fees to its "Paid" amount.</div>
+      <div id="prop-accounts" class="field-gap"></div>
+    </div>
+    <div class="panel">
+      <h2 class="form-title">Payouts</h2>
+      <div class="grid prop-form">
+        <div class="field"><label for="pp-date">Date</label><input type="date" id="pp-date"></div>
+        <div class="field"><label for="pp-account">Account</label><select id="pp-account"></select></div>
+        <div class="field"><label for="pp-amount">Received ($)</label><input type="number" id="pp-amount" min="0" step="1"></div>
+        <div class="field"><label for="pp-note">Note</label><input type="text" id="pp-note" placeholder="e.g. $500 to MTrading"></div>
+        <div class="field"><span class="label">&nbsp;</span><button type="button" class="primary" id="pp-add">Add payout</button></div>
+      </div>
+      <div id="prop-payouts" class="field-gap"></div>
     </div>
   </section>
 

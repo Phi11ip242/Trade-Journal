@@ -1557,3 +1557,17 @@ button:disabled{ opacity: .35; cursor: not-allowed; }
 .hub-cmp td.hint{ font-size: 12px; min-width: 120px; }
 .et-fixed{ margin: 6px 0; }
 button.linklike{ background: none; border: 0; padding: 0; color: var(--accent, #93c5fd); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* ---- Prop Firms tab ---- */
+.prop-plan-group{ margin-bottom: 10px; }
+.prop-steps{ margin: 6px 0 0; padding-left: 20px; }
+.prop-steps li{ margin: 4px 0; }
+.prop-steps li.done label{ color: var(--text-dim); text-decoration: line-through; }
+.prop-steps li.done .hint{ text-decoration: none; }
+.prop-form{ grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.prop-table{ min-width: 860px; }
+.table-wrap:has(> .prop-table){ overflow-x: auto; }
+.prop-table input[type=number]{ width: 80px; }
+.prop-table select{ margin-top: 4px; max-width: 170px; }
+.prop-steps label{ text-transform: none; letter-spacing: normal; font-size: 14px; font-weight: 400; color: var(--text); display: inline; cursor: pointer; }
+.prop-steps input[type=checkbox]{ margin-right: 6px; vertical-align: middle; }
