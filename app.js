@@ -8139,8 +8139,11 @@
       var g = groups[id], sys = SY_SYSTEMS.filter(function(x){ return x.name === g.system; })[0];
       if(!sys || !/^\d{4}-\d{2}-\d{2}$/.test(g.date)) return;
       g.parts.sort(function(a, b){ return a.part - b.part; });
-      var e = log.filter(function(x){ return x.botGid === id; })[0]
-        || log.filter(function(x){ return !x.botGid && x.mode === "Live" && x.date === g.date && x.system === g.system && x.candle === g.candle; })[0];
+      var mins = function(t){ var m = /^(\d{2}):(\d{2})$/.exec(t || ""); return m ? +m[1] * 60 + +m[2] : 9999; };
+      var e = log.filter(function(x){ return x.botGid === id; })[0];
+      var hand = e ? [] : log.filter(function(x){ return !x.botGid && x.mode === "Live" && x.date === g.date && x.system === g.system && (!syDir(x) || syDir(x) === g.dir); })
+        .sort(function(a, b){ return Math.abs(mins(a.candle) - mins(g.candle)) - Math.abs(mins(b.candle) - mins(g.candle)); });
+      if(!e && hand.length){ e = hand[0]; out.adopted = (out.adopted || 0) + 1; }   // logged by hand earlier: this one gets MT5's numbers
       var isNew = !e, lv = levels[g.date + "|" + g.system];
       if(isNew){ e = normalizeSysEntry({ date: g.date, system: g.system, mode: "Live", createdAt: Date.now() }); log.push(e); }
       e.botGid = id; e.mode = "Live"; e.bias = g.dir === "Buy" ? "Up" : "Down"; e.aligned = true; e.rulesOk = true;
@@ -8181,6 +8184,7 @@
   var JPY_SYSTEM = "USDJPY Asia Box";
   function hubJpyToTradeLog(rows){
     var have = {}, now = Date.now(), n = 0;
+    hubJpyToTradeLog.adopted = 0;
     trades.forEach(function(t){ if(t.botKey) have[t.botKey] = 1; });
     if(!(settings.pairs || []).some(function(p){ return p.pair === "USDJPY"; })) settings.pairs.push({ pair: "USDJPY", pipSize: 0.01, usdPerPip: 6.4 });
     var acc = (settings.accounts || []).filter(function(a){ return /mtrading/i.test(a.name || ""); })[0] || (settings.accounts || [])[0];
@@ -8188,6 +8192,14 @@
       var L = r.log; if(!L || have[r.key] || L.entry === null || L.exit === null || !L.lots) return;
       var buy = r.dir === "BUY", why = String(L.why).toLowerCase();
       var type = /13:30|close/.test(why) && !/stop/.test(why) ? "Force Close" : (L.pips !== null && L.pips > 0 ? "Trail SL" : "SL");
+      var hand = trades.filter(function(t){ return !t.botKey && t.pair === "USDJPY" && t.date === r.date && t.direction === (buy ? "Buy" : "Sell"); })[0];
+      if(hand){   // logged by hand earlier: keep it (and its notes), give it MT5's numbers
+        var i0 = trades.indexOf(hand);
+        trades[i0] = normalizeTrade(Object.assign({}, hand, { updatedAt: now + n, source: "Own Trade", system: JPY_SYSTEM, account: acc ? acc.id : hand.account,
+          entry: L.entry, stopLoss: buy ? L.lo : L.hi, closes: [{ type: type, price: L.exit, lots: L.lots }], status: "Closed", netUsd: r.net, botKey: r.key }));
+        have[r.key] = 1; n++; hubJpyToTradeLog.adopted++;
+        return;
+      }
       trades.push(normalizeTrade({
         id: makeId(), createdAt: now + n, updatedAt: now + n, date: r.date, time: "", session: "",
         pair: "USDJPY", direction: buy ? "Buy" : "Sell", source: "Own Trade", system: JPY_SYSTEM, account: acc ? acc.id : "",
@@ -8279,7 +8291,7 @@
           var boxes = list.filter(function(f){ return hubGoldKind(f.text) === "boxes"; }), golds = list.filter(function(f){ return hubGoldKind(f.text) === "trades"; });
           var levels = {}, gotGold = false;
           boxes.forEach(function(f){ var o = {}; var lv = hubGoldBoxes(f.text, o); Object.keys(lv).forEach(function(k){ levels[k] = lv[k]; }); msgs.push("Gold boxes: " + o.days + " day" + (o.days === 1 ? "" : "s") + " of biases filled in"); gotGold = true; });
-          golds.forEach(function(f){ var o = {}; hubGoldTrades(f.text, levels, o); msgs.push("Gold trades: " + o.added + " new, " + o.updated + " updated (Gold ORB System tab + Trade Log)"); gotGold = true; });
+          golds.forEach(function(f){ var o = {}; hubGoldTrades(f.text, levels, o); msgs.push("Gold trades: " + o.added + " new, " + o.updated + " updated" + (o.adopted ? " (" + o.adopted + " of them you'd logged by hand, now with MT5's fills and $)" : "") + " — Gold ORB System tab + Trade Log"); gotGold = true; });
           if(gotGold && syApi) syApi.refresh();
           list.filter(function(f){ return !hubGoldKind(f.text) && !/goldsystems_log/i.test(f.name); }).forEach(function(f){ hubImportOther(f); });
           list.filter(function(f){ return /goldsystems_log/i.test(f.name); }).forEach(function(f){ msgs.push(f.name + ": not needed (the bot's text log), skipped"); });
@@ -8298,7 +8310,7 @@
             settings.botTrades = normalizeBotTrades((settings.botTrades || []).concat(add));
             var logged = res.sys === "jpy" && mode === "Live" ? hubJpyToTradeLog(res.rows) : 0;
             msgs.push(hubSys(res.sys).name + ": " + add.length + " new trade" + (add.length === 1 ? "" : "s") + " added as " + mode + (res.rows.length - add.length ? ", " + (res.rows.length - add.length) + " already in" : "") + (res.skipped ? ", " + res.skipped + " days without a trade" : "") +
-              (res.sys === "jpy" && mode === "Live" ? " · " + logged + " added to the Trade Log" : ""));
+              (res.sys === "jpy" && mode === "Live" ? " · " + logged + " in the Trade Log" + (hubJpyToTradeLog.adopted ? " (" + hubJpyToTradeLog.adopted + " you'd logged by hand, now with MT5's $)" : "") : ""));
           }
         })();
       }
