@@ -7984,6 +7984,9 @@
     { key: "jpy", name: "USDJPY Asia Box", market: "USDJPY · MTrading", unit: "R", file: "JpyAsia_trades.csv", start: "Live",
       why: "Tokyo range (19:00-00:00 NY) breakout, carried into London and New York",
       bench: { avg: 0.108, sd: 1.313, win: 46.2, perYear: 255, maxDD: 16.0, streak: 10, worst50: -0.281, worst100: -0.100 } },
+    { key: "gotobi", name: "Gotobi USDJPY", market: "USDJPY · MTrading", unit: "R", file: "Gotobi_trades.csv", start: "Live",
+      why: "Japanese importers buy dollars into the 9:55 Tokyo fix on the 5th/10th/.../30th; sold at 09:55, out at 10:30 Tokyo",
+      bench: { avg: 0.264, sd: 1.221, win: 56.0, perYear: 50, maxDD: 8.6, streak: 7, worst50: 0.001, worst100: 0.088 } },
     { key: "nqvwap", name: "NQ VWAP Pullback", market: "MNQ · AvaFutures", unit: "R", file: "NQVwap_trades.csv", start: "Demo",
       why: "Confirmed break of the 1st VWAP band, bought on the pullback; health reads the #1 trades (max 1 a day)",
       bench: { avg: 0.074, sd: 0.782, win: 73.7, perYear: 193, maxDD: 11.2, streak: 5, worst50: -0.205, worst100: -0.052 } },
@@ -8069,9 +8072,20 @@
   function hubParseCsv(text, mode){
     var rows = hubSplitCsv(text); if(rows.length < 2) return { error: "No trades in that file." };
     var h = rows[0].map(function(x){ return x.toLowerCase(); }), col = function(name){ return h.indexOf(name); };
-    var sys = col("box pips") >= 0 ? "jpy" : col("reached (best r)") >= 0 ? "nqvwap" : col("typical day move (pts)") >= 0 ? "nqnoise" : null;
-    if(!sys) return { error: "Not a bot file (expected JpyAsia_trades.csv, NQVwap_trades.csv or NQNoise_trades.csv)." };
+    var sys = col("box pips") >= 0 ? "jpy" : col("reached (best r)") >= 0 ? "nqvwap" : col("typical day move (pts)") >= 0 ? "nqnoise" : col("date tokyo") >= 0 ? "gotobi" : null;
+    if(!sys) return { error: "Not a bot file (expected JpyAsia_trades.csv, Gotobi_trades.csv, NQVwap_trades.csv or NQNoise_trades.csv)." };
     var num = function(v){ var x = parseFloat(v); return isNaN(x) ? null : x; }, out = [], skipped = 0;
+    if(sys === "gotobi"){   // one line per Gotobi day; only "traded" lines are trades (skips: spread, record only)
+      rows.slice(1).forEach(function(c){
+        var date = String(c[col("date tokyo")] || "").replace(/\./g, "-").slice(0, 10), act = String(c[col("action")] || "").toLowerCase();
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || act.indexOf("traded") !== 0){ skipped++; return; }
+        var t = { sys: sys, date: date, dir: "SELL", mode: mode, no: 1, time: "09:55", r: num(c[col("r")]), rGross: null, net: num(c[col("net $")]),
+          log: { entry: num(c[col("entry")]), exit: num(c[col("exit")]), pips: num(c[col("pips")]), lots: num(c[col("lots")]), why: act } };
+        if(t.r === null){ skipped++; return; }
+        t.key = "gotobi|" + date; out.push(t);
+      });
+      return { sys: sys, rows: out, skipped: skipped };
+    }
     rows.slice(1).forEach(function(c){
       var date = (c[col("date ny")] || "").slice(0, 10); if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){ skipped++; return; }
       var dir = (c[col("direction")] || "").toUpperCase(); if(dir !== "BUY" && dir !== "SELL"){ skipped++; return; }   // "none" = no breakout that day
@@ -8181,7 +8195,28 @@
     if(syApi && order.length) saveTrades();
     out.added = added; out.updated = updated;
   }
-  var JPY_SYSTEM = "USDJPY Asia Box";
+  var JPY_SYSTEM = "USDJPY Asia Box", GOTOBI_SYSTEM = "Gotobi USDJPY";
+  // Live Gotobi days -> Trade Log: one Own Trade a day (Sell USDJPY at 02:55 SAST = 09:55 Tokyo), MT5's own net $.
+  // A Gotobi trade typed by hand that day (USDJPY sell between 02:30 and 03:30) is taken over instead of doubled.
+  function hubGotobiToTradeLog(rows){
+    var have = {}, now = Date.now(), n = 0, acc = hubMtAccount();
+    hubGotobiToTradeLog.adopted = 0;
+    trades.forEach(function(t){ if(t.botKey) have[t.botKey] = 1; });
+    if(!(settings.pairs || []).some(function(p){ return p.pair === "USDJPY"; })) settings.pairs.push({ pair: "USDJPY", pipSize: 0.01, usdPerPip: 6.4 });
+    rows.forEach(function(r){
+      var L = r.log; if(!L || have[r.key] || L.entry === null || L.exit === null || !L.lots) return;
+      var type = /stop/.test(L.why) || (L.pips !== null && L.pips <= -9.5) ? "SL" : "Force Close";
+      var rec = { updatedAt: now + n, source: "Own Trade", system: GOTOBI_SYSTEM, account: acc ? acc.id : "", pair: "USDJPY", direction: "Sell",
+        date: r.date, time: "02:55", session: sessionForEntry(r.date, "02:55"), entry: L.entry, stopLoss: Math.round((L.entry + 0.10) * 1000) / 1000,
+        closes: [{ type: type, price: L.exit, lots: L.lots }], status: "Closed", netUsd: r.net, botKey: r.key };
+      var hand = trades.filter(function(t){ return !t.botKey && t.pair === "USDJPY" && t.date === r.date && t.direction === "Sell" && (t.time || "") >= "02:30" && (t.time || "") <= "03:30"; })[0];
+      if(hand){ var i0 = trades.indexOf(hand); trades[i0] = normalizeTrade(Object.assign({}, hand, rec)); hubGotobiToTradeLog.adopted++; }
+      else trades.push(normalizeTrade(Object.assign({ id: makeId(), createdAt: now + n, confirmation: GOTOBI_SYSTEM + " · 09:55 Tokyo fix sell", newIdea: true, lesson: "" }, rec)));
+      have[r.key] = 1; n++;
+    });
+    if(n) saveTrades();
+    return n;
+  }
   function hubJpyToTradeLog(rows){
     var have = {}, now = Date.now(), n = 0;
     hubJpyToTradeLog.adopted = 0;
@@ -8192,7 +8227,7 @@
       var L = r.log; if(!L || have[r.key] || L.entry === null || L.exit === null || !L.lots) return;
       var buy = r.dir === "BUY", why = String(L.why).toLowerCase();
       var type = /13:30|close/.test(why) && !/stop/.test(why) ? "Force Close" : (L.pips !== null && L.pips > 0 ? "Trail SL" : "SL");
-      var hand = trades.filter(function(t){ return !t.botKey && t.pair === "USDJPY" && t.date === r.date && t.direction === (buy ? "Buy" : "Sell"); })[0];
+      var hand = trades.filter(function(t){ return !t.botKey && t.pair === "USDJPY" && t.date === r.date && t.direction === (buy ? "Buy" : "Sell") && t.system !== GOTOBI_SYSTEM && !((t.time || "") >= "02:30" && (t.time || "") <= "03:30"); })[0];
       if(hand){   // logged by hand earlier: keep it (and its notes), give it MT5's numbers
         var i0 = trades.indexOf(hand);
         trades[i0] = normalizeTrade(Object.assign({}, hand, { updatedAt: now + n, source: "Own Trade", system: JPY_SYSTEM, account: acc ? acc.id : hand.account,
@@ -8308,9 +8343,10 @@
             (settings.botTrades || []).forEach(function(t){ have[t.key] = 1; });
             var add = res.rows.filter(function(t){ return !have[t.key]; });
             settings.botTrades = normalizeBotTrades((settings.botTrades || []).concat(add));
-            var logged = res.sys === "jpy" && mode === "Live" ? hubJpyToTradeLog(res.rows) : 0;
+            var logged = res.sys === "jpy" && mode === "Live" ? hubJpyToTradeLog(res.rows) : res.sys === "gotobi" && mode === "Live" ? hubGotobiToTradeLog(res.rows) : 0;
             msgs.push(hubSys(res.sys).name + ": " + add.length + " new trade" + (add.length === 1 ? "" : "s") + " added as " + mode + (res.rows.length - add.length ? ", " + (res.rows.length - add.length) + " already in" : "") + (res.skipped ? ", " + res.skipped + " days without a trade" : "") +
-              (res.sys === "jpy" && mode === "Live" ? " · " + logged + " in the Trade Log" + (hubJpyToTradeLog.adopted ? " (" + hubJpyToTradeLog.adopted + " you'd logged by hand, now with MT5's $)" : "") : ""));
+              (res.sys === "jpy" && mode === "Live" ? " · " + logged + " in the Trade Log" + (hubJpyToTradeLog.adopted ? " (" + hubJpyToTradeLog.adopted + " you'd logged by hand, now with MT5's $)" : "") : "") +
+              (res.sys === "gotobi" && mode === "Live" ? " · " + logged + " in the Trade Log" + (hubGotobiToTradeLog.adopted ? " (" + hubGotobiToTradeLog.adopted + " you'd logged by hand, now with MT5's $)" : "") : ""));
           }
         })();
       }
