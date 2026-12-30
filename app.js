@@ -1054,6 +1054,7 @@
       confirmation: str(t.confirmation),
       entry: num(t.entry),
       stopLoss: num(t.stopLoss),
+      closeDate: /^\d{4}-\d{2}-\d{2}$/.test(String(t.closeDate || "")) && String(t.closeDate) > str(t.date) ? String(t.closeDate) : "",
       closes: (Array.isArray(t.closes) ? t.closes : []).map(function(c){
         c = c || {};
         return Object.assign(extraFields(c, ["type", "price", "lots"]), { type: str(c.type), price: num(c.price), lots: num(c.lots) });
@@ -1392,6 +1393,9 @@
 
   // One pass over the whole journal: trade numbers, ideas, running balance
   // and the account position. Every view reads from this.
+  // The day a trade's P/L counts on (daily / weekly / monthly P/L, the Trade Log's day headers): the day it
+  // closed, like MT5's history, when that was after the entry day; otherwise the entry day.
+  function plDateOf(t){ return t && t.closeDate && t.closeDate > t.date ? t.closeDate : (t ? t.date : ""); }
   function derive(trades, settings){
     var base = settings.startingDeposit + settings.depositsWithdrawals;
     var rows = [], byId = {}, ideas = [], ideaById = {};
@@ -1453,6 +1457,7 @@
 
     return {
       rows: rows,          // chronological
+      flows: flows,        // the ledger, oldest first (period returns by close day need it)
       byId: byId,
       ideas: ideas,
       ideaById: ideaById,
@@ -1636,7 +1641,7 @@
   // them is closed (as on the dashboard). `logged` counts all trades, open
   // ones included, just to tell whether the week has anything to show.
   function weeklyStats(derived, range){
-    var rows = derived.rows.filter(function(r){ return r.trade.date >= range.start && r.trade.date <= range.end; });
+    var rows = derived.rows.filter(function(r){ var d = plDateOf(r.trade); return d >= range.start && d <= range.end; });
     var pls = rows.filter(function(r){ return r.calc.pl !== null; }).map(function(r){ return r.calc.pl; });
     var ideas = {};
     rows.forEach(function(r){
@@ -1700,8 +1705,8 @@
   // Net P/L and the balance exactly.
   function periodTotals(rows, kind){
     var list = [], byKey = {};
-    rows.forEach(function(r){
-      var key = PERIOD_KEY[kind](r.trade.date);
+    rows.slice().sort(function(a, b){ var x = plDateOf(a.trade), y = plDateOf(b.trade); return x < y ? -1 : x > y ? 1 : a.n - b.n; }).forEach(function(r){
+      var key = PERIOD_KEY[kind](plDateOf(r.trade));
       if(!byKey[key]){ byKey[key] = { key: key, pl: 0 }; list.push(byKey[key]); }
       byKey[key].pl = round2(byKey[key].pl + r.calc.pl);
     });
@@ -1712,16 +1717,21 @@
   // period's P/L over the balance at the start of that period (the balance
   // before its first closed trade), so deposits made earlier count.
   function periodReturns(derived, kind){
-    var list = [], byKey = {};
-    derived.rows.forEach(function(r){
-      if(r.calc.pl === null) return;
-      var key = PERIOD_KEY[kind](r.trade.date);
+    var list = [], byKey = {}, cum = 0, flows = derived.flows || [], fi = 0, net = 0, base = derived.account.base;
+    // In order of the day each trade's P/L counts on (its close day, as in MT5); the start balance of a period
+    // = deposit + ledger up to that day + every P/L counted before it.
+    derived.rows.filter(function(r){ return r.calc.pl !== null; })
+      .sort(function(a, b){ var x = plDateOf(a.trade), y = plDateOf(b.trade); return x < y ? -1 : x > y ? 1 : a.n - b.n; })
+      .forEach(function(r){
+      var d = plDateOf(r.trade), key = PERIOD_KEY[kind](d);
+      while(fi < flows.length && flows[fi].date <= d){ net = round2(net + flowAmount(flows[fi])); fi++; }
       var p = byKey[key];
       if(!p){
-        p = byKey[key] = { key: key, pl: 0, startBalance: round2(r.balanceAfter - r.calc.pl) };
+        p = byKey[key] = { key: key, pl: 0, startBalance: round2(base + net + cum) };
         list.push(p);
       }
       p.pl = round2(p.pl + r.calc.pl);
+      cum = round2(cum + r.calc.pl);
     });
     list.forEach(function(p){ p.roi = p.startBalance > 0 ? p.pl / p.startBalance : null; });
     return list;
@@ -2978,6 +2988,7 @@
   var form = document.getElementById("trade-form");
   var elFormTitle = document.getElementById("form-title");
   var elDate = document.getElementById("f-date");
+  var elCloseDate = document.getElementById("f-close-date");   // optional: the day it closed, when later than the entry day
 
   var elPair = document.getElementById("f-pair");
   var elDirection = document.getElementById("f-direction");
@@ -3116,6 +3127,7 @@
     BIAS_FRAMES.forEach(function(frame){ bias[frame[0]] = segGet(elBias[frame[0]]); });
     return {
       date: elDate.value,
+      closeDate: elCloseDate ? elCloseDate.value : "",
       session: segGet(elSession),
       pair: elPair.value,
       direction: segGet(elDirection),
@@ -3295,7 +3307,7 @@
     fillSeg(elSource, SOURCES);
     form.reset();
     clearInvalid();
-    elDate.value = todayStr();
+    elDate.value = todayStr(); if(elCloseDate) elCloseDate.value = "";
     refreshPairOptions("");
     [elDirection, elSession, elSource, elGrade].forEach(function(seg){ segSet(seg, ""); });
     refreshAccountChoices();
@@ -3313,7 +3325,7 @@
   }
 
   function fillFormFromTrade(t){
-    elDate.value = t.date;
+    elDate.value = t.date; if(elCloseDate) elCloseDate.value = t.closeDate || "";
     refreshPairOptions(t.pair);
     segSet(elDirection, t.direction);
     segSet(elSession, t.session);
@@ -3769,7 +3781,7 @@
     if(ideasMode){ tableWrap.hidden = true; renderIdeas(d); return; }
     ideaWrap.hidden = true; ideaSummary.innerHTML = "";
     // Newest first; the # column keeps the chronological number from derive().
-    var list = d.rows.filter(matchesFilters).reverse();
+    var list = d.rows.filter(matchesFilters).sort(function(a, b){ var x = plDateOf(a.trade), y = plDateOf(b.trade); return x < y ? 1 : x > y ? -1 : b.n - a.n; });
 
     // A header row before each day: that day's P/L and return on the
     // balance it started with (all of the day's closed trades, not just
@@ -3778,8 +3790,8 @@
     periodReturns(d, "day").forEach(function(p){ days[p.key] = p; });
     var html = "", lastDate = null;
     list.forEach(function(r){
-      if(r.trade.date !== lastDate){
-        lastDate = r.trade.date;
+      if(plDateOf(r.trade) !== lastDate){
+        lastDate = plDateOf(r.trade);
         html += renderDayHeader(lastDate, days[lastDate]);
       }
       html += renderRow(r);
@@ -7557,8 +7569,8 @@
     var range = shownWeekRange();
     var derived = deriveView();
     var w = weeklyStats(derived, range);
-    var rows = derived.rows.filter(function(r){ return r.trade.date >= range.start && r.trade.date <= range.end; });
-    var before = derived.rows.filter(function(r){ return r.trade.date < range.start && r.calc.pl !== null; });
+    var rows = derived.rows.filter(function(r){ var d = plDateOf(r.trade); return d >= range.start && d <= range.end; });
+    var before = derived.rows.filter(function(r){ return plDateOf(r.trade) < range.start && r.calc.pl !== null; });
     var flowsBefore = sum(sortedFlows(viewS()).filter(function(f){ return f.date < range.start; }).map(flowAmount));
     var startBalance = round2(derived.account.base + flowsBefore + sum(before.map(function(r){ return r.calc.pl; })));
     var closed = rows.filter(function(r){ return r.calc.pl !== null; });
@@ -8107,6 +8119,13 @@
   // with the bot's own net $ (commission and swap included) so the journal balance matches MT5. Skips days already there.
   var syApi;   // (no initial value: the Gold ORB System tab sets it earlier in the file) set by the Gold ORB System tab: { send(entry) -> Trade Log ids, refresh() }
   function hubMtAccount(){ return (settings.accounts || []).filter(function(a){ return /mtrading/i.test(a.name || ""); })[0] || (settings.accounts || [])[0] || null; }
+  // "2026.12.30 02:52" (PC = SA time, UTC+2) -> the MTrading server's day (UTC+0), which MT5's history uses
+  var MT_SERVER_BEHIND_SA_H = 2;
+  function hubServerDay(s){
+    var m = /^(\d{4})[.-](\d{2})[.-](\d{2})[ T](\d{2}):(\d{2})/.exec(String(s || "").trim()); if(!m) return "";
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - MT_SERVER_BEHIND_SA_H * 3600e3);
+    return d.toISOString().slice(0, 10);
+  }
   function hubGoldKind(text){
     var h = (hubSplitCsv(String(text || "").split("\n")[0])[0] || []).map(function(x){ return x.toLowerCase(); });
     return h.indexOf("trade id") >= 0 && h.indexOf("tp level") >= 0 ? "trades" : h.indexOf("box start (pc time)") >= 0 ? "boxes" : "";
@@ -8146,7 +8165,7 @@
       if(!groups[id]){ groups[id] = { id: id, date: (c[col("date ny")] || "").slice(0, 10), system: c[col("system")], dir: String(c[col("direction")]).toUpperCase() === "SELL" ? "Sell" : "Buy",
         candle: c[col("trigger candle (pc time)")] || "", parts: [] }; order.push(id); }
       groups[id].parts.push({ part: num("part") || groups[id].parts.length + 1, entry: num("entry"), lots: num("lots"), exit: num("exit"),
-        open: String(c[col("status")]).toLowerCase() !== "closed", how: c[col("how")] || "", net: num("net $") });
+        open: String(c[col("status")]).toLowerCase() !== "closed", how: c[col("how")] || "", net: num("net $"), closeDay: hubServerDay(c[col("exit time (pc)")]) });
     });
     var log = settings.sysLog || (settings.sysLog = []), acc = hubMtAccount(), added = 0, updated = 0;
     order.forEach(function(id){
@@ -8187,6 +8206,7 @@
         g.parts.slice(0, 5).forEach(function(p, i){
           var t = trades.filter(function(x){ return x.id === e.logIds[i]; })[0]; if(!t) return;
           if(!p.open && p.net !== null) t.netUsd = p.net; else delete t.netUsd;
+          if(!p.open && p.closeDay && p.closeDay > t.date) t.closeDate = p.closeDay; else delete t.closeDate;
         });
       }
       if(isNew) added++; else updated++;
