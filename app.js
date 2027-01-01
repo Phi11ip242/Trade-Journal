@@ -6495,6 +6495,12 @@
     function done(e){ var c = emaCalc(e); return c.r !== null; }
 
     // Aaron's rule: one loss per session, then done for that session.
+    // Two losses in a day = done for the day (hard rule). Earlier losses are trades closed before this one's time.
+    function lossesEarlier(d, i){
+      var e = d.entries[i]; if(e.missed || !e.time) return 0;
+      return d.entries.filter(function(o, j){ if(j === i || o.missed || !o.time || o.time >= e.time) return false; var r = emaCalc(o).r; return r !== null && r < 0; }).length;
+    }
+    function dayLimitBroken(d, i){ return lossesEarlier(d, i) >= 2; }
     function lossBefore(d, i){
       var e = d.entries[i], s = emaSession(e.time); if(!s || e.missed) return false;
       return d.entries.some(function(o, j){ if(j === i || o.missed || emaSession(o.time) !== s || !o.time || o.time >= e.time) return false; var r = emaCalc(o).r; return r !== null && r < 0; });
@@ -6509,7 +6515,8 @@
       if(c.noFill) h += '<div><strong>Limits not filled</strong> — no trade, left out of the win/loss stats.</div>';
       if(c.r !== null) h += '<div>Result <strong class="' + rCls(c.r) + '">' + fmtR(c.r) + "</strong> · " + (c.pips > 0 ? "+" : "") + c.pips + " pips · " + (c.usd >= 0 ? "+$" : "−$") + Math.abs(c.usd).toFixed(2) + " at 0.01 lots each</div>";
       if(c.warn) h += '<div class="warn">' + escapeHtml(c.warn) + "</div>";
-      if(lossBefore(d, i)) h += '<div class="warn">One loss per session — there was already a loss in ' + emaSessionName(s) + " before this trade, so this one breaks the rule.</div>";
+      if(dayLimitBroken(d, i)) h += '<div class="warn">Two losses a day — there were already 2 losses today before this trade, so this one breaks the rule.</div>';
+      else if(lossBefore(d, i)) h += '<div class="warn">Already a loss in ' + emaSessionName(s) + " before this trade. One loss per session: step away and only take a fresh setup later (closer to or in the next session).</div>";
       return h;
     }
     // One loss per session (Asia / London / New York): first losing trade closes that session.
@@ -6710,7 +6717,7 @@
       var t = rows(false), ms = rows(true), a = agg(t), nMiss = 0, days = log().filter(modeOk).filter(function(d){ return d.entries.some(used) || d.preNotes; }).length;
       log().filter(modeOk).forEach(function(d){ nMiss += d.entries.filter(function(e){ return e.missed && used(e); }).length; });
       var noFills = 0; log().filter(modeOk).forEach(function(d){ noFills += d.entries.filter(function(e){ return !e.missed && emaCalc(e).noFill; }).length; });
-      var breaks = []; log().filter(modeOk).forEach(function(d){ d.entries.forEach(function(e, i){ if(!e.missed && done(e) && lossBefore(d, i)) breaks.push({ d: d, e: e, c: emaCalc(e) }); }); });
+      var breaks = [], dayBreaks = []; log().filter(modeOk).forEach(function(d){ d.entries.forEach(function(e, i){ if(!e.missed && done(e)){ if(dayLimitBroken(d, i)) dayBreaks.push({ d: d, e: e, c: emaCalc(e) }); else if(lossBefore(d, i)) breaks.push({ d: d, e: e, c: emaCalc(e) }); } }); });
       var hitsDist = [0, 0, 0, 0, 0, 0]; t.forEach(function(x){ hitsDist[Math.min(5, x.c.hit)]++; });
       $("et-tiles").innerHTML =
         statCard("etDays", "Days logged", String(days)) +
@@ -6721,7 +6728,8 @@
         statCard("etHits", "TPs reached", a.n ? hitsDist.map(function(v, k){ return v ? v + "× " + (k === 0 ? "none" : k + " TP" + (k === 1 ? "" : "s")) : ""; }).filter(Boolean).join(" · ") : "—", "trades by how many positions hit a TP") +
         statCard("etMiss", "Missed setups", String(nMiss), ms.length ? ms.length + " with a result: " + fmtR(agg(ms).tot) : "") +
         statCard("etNofill", "Limits not filled", String(noFills), "no trade — not in the stats") +
-        statCard("etBreak", "Trades after a session loss", String(breaks.length), breaks.length ? "rule breaks: " + fmtR(agg(breaks).tot) : "one loss per session kept");
+        statCard("etBreak", "Same session after a loss", String(breaks.length), breaks.length ? "their result: " + fmtR(agg(breaks).tot) : "one loss per session kept") +
+        statCard("etDayBreak", "Trades after 2 losses in a day", String(dayBreaks.length), dayBreaks.length ? "rule breaks: " + fmtR(agg(dayBreaks).tot) : "2 losses a day = done, kept");
       function by(f, keys){ return keys.map(function(k){ return [k, t.filter(function(x){ return f(x) === k; })]; }).filter(function(g){ return g[1].length; }); }
       var biasKey = function(x){ var b = emaBias(x.d); if(!b.grade || !x.e.dir) return "Bias not set"; if(!b.dir) return "Mixed day (C)"; return b.dir === x.e.dir ? "With the bias (" + b.grade + ")" : "Against the bias"; };
       $("et-breakdowns").innerHTML = t.length ? table("By session", by(function(x){ return emaSessionName(emaSession(x.e.time)) || "No time"; }, ["Asia", "London", "New York", "No time"])) +
