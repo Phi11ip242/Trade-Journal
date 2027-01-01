@@ -1118,8 +1118,14 @@
           <button type="button" class="ghost small" id="et-today">Today</button>
         </div>
       </div>
-      <div class="hint">EMA trades from pre-London (08:40) to the New York open (16:30) — New York itself is for the ORB. Do the pre-London read first: set the EMA order on 4H / 1H / 30M / 15M and the bias works itself out. Then log every trade or missed setup in your own words. One loss per session. Changes save as you go; tap Save any time to save straight away.</div>
+      <div class="hint">Your main manual method: EMA trades at any time of day. Do the pre-session read first: set the EMA order on 4H / 1H / 30M / 15M and the bias works itself out. Then log every trade or missed setup in your own words. One loss per session. Changes save as you go; tap Save any time to save straight away.</div>
       <div id="et-day"></div>
+    </div>
+
+    <div class="panel">
+      <h2 class="form-title">EMA live track record</h2>
+      <div class="hint">Live EMA trades only (backtests and missed setups left out), oldest first. The checkpoint is 30 live trades: the average must still be clearly positive (t at least 1.5) before EMA trades go on a prop account, at 0.5% risk.</div>
+      <div id="et-live" class="field-gap"></div>
     </div>
 
     <div class="panel">
