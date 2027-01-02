@@ -1571,3 +1571,13 @@ button.linklike{ background: none; border: 0; padding: 0; color: var(--accent, #
 .prop-table select{ margin-top: 4px; max-width: 170px; }
 .prop-steps label{ text-transform: none; letter-spacing: normal; font-size: 14px; font-weight: 400; color: var(--text); display: inline; cursor: pointer; }
 .prop-steps input[type=checkbox]{ margin-right: 6px; vertical-align: middle; }
+
+/* EMA live track record */
+.et-check{ display: flex; flex-direction: column; gap: 6px; }
+.et-check-bar{ height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.et-check-bar span{ display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.et-check-txt{ font-size: 0.9rem; }
+.et-curve{ width: 100%; height: 150px; display: block; }
+.et-curve-head{ font-size: 0.8rem; color: var(--muted, #9a9aa3); margin-bottom: 4px; }
+.et-curve-zero{ stroke: var(--border); stroke-width: 1; }
+.et-curve-line{ fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
